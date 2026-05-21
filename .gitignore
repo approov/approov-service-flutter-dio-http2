@@ -1,9 +1,81 @@
-.dart_tool/
-.flutter-plugins-dependencies
-.packages
-.pub/
-build/
-coverage/
-pubspec.lock
-
+# macOS
 .DS_Store
+.AppleDouble
+.LSOverride
+
+# Editors and local IDE state
+.idea/
+.vscode/
+*.iml
+*.ipr
+*.iws
+*.swp
+*.swo
+
+# Dart and Flutter generated state
+**/.dart_tool/
+**/.flutter-plugins
+**/.flutter-plugins-dependencies
+**/.packages
+**/.pub/
+**/.pub-cache/
+**/build/
+**/coverage/
+**/doc/api/
+pubspec.lock
+**/pubspec.lock
+
+# Flutter build outputs and symbol files
+**/app.*.symbols
+**/app.*.map.json
+
+# Android and Gradle generated state
+**/.gradle/
+**/local.properties
+**/android/app/debug/
+**/android/app/profile/
+**/android/app/release/
+*.jks
+*.keystore
+
+# iOS, Xcode, and CocoaPods generated state
+**/ios/.symlinks/
+**/ios/Pods/
+**/ios/Flutter/.last_build_id
+**/ios/Flutter/Generated.xcconfig
+**/ios/Flutter/flutter_export_environment.sh
+**/ios/Flutter/ephemeral/
+**/ios/Flutter/App.framework
+**/ios/Flutter/Flutter.framework
+**/ios/Flutter/Flutter.podspec
+**/ios/Flutter/app.flx
+**/ios/Flutter/app.zip
+**/ios/Flutter/flutter_assets/
+**/ios/ServiceDefinitions.json
+**/ios/**/GeneratedPluginRegistrant.*
+**/DerivedData/
+**/xcuserdata/
+*.xcuserstate
+*.mode1v3
+*.mode2v3
+*.moved-aside
+*.pbxuser
+*.perspectivev3
+
+# Logs, diagnostics, and temporary files
+*.log
+*.tmp
+*.temp
+*.pid
+*.stackdump
+captures/
+screenshots/
+
+# Local secrets and runtime configuration
+.env
+.env.*
+*.env
+*.pem
+*.p12
+*.mobileprovision
+*.provisionprofile
