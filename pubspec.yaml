@@ -1,0 +1,46 @@
+name: approov_service_flutter_dio_http2
+description: Approov support for Flutter Dio clients using HTTP/2.
+version: 0.1.0
+homepage: https://approov.io
+repository: https://github.com/approov/approov-service-flutter-dio-http2
+issue_tracker: https://github.com/approov/approov-service-flutter-dio-http2/issues
+
+environment:
+  sdk: ">=3.3.0 <4.0.0"
+  flutter: ">=3.19.0"
+
+dependencies:
+  flutter:
+    sdk: flutter
+  asn1lib: ^1.5.2
+  collection: ^1.15.0
+  crypto: ^3.0.3
+  dio: ^5.9.0
+  dio_http2_adapter: ^2.7.0
+  enum_to_string: ^2.0.1
+  http: ^1.2.1
+  logger: ^2.0.2
+  mutex: ^3.1.0
+  pem: ^2.0.5
+  shared_preferences: ^2.2.2
+
+dev_dependencies:
+  flutter_test:
+    sdk: flutter
+  lints: ^5.0.0
+
+topics:
+  - approov
+  - dio
+  - http2
+  - flutter
+  - security
+
+flutter:
+  plugin:
+    platforms:
+      android:
+        package: com.criticalblue.approov_service_flutter_dio_http2
+        pluginClass: ApproovDioHttp2Plugin
+      ios:
+        pluginClass: ApproovDioHttp2Plugin

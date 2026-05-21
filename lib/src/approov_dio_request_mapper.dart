@@ -1,0 +1,139 @@
+import 'dart:async';
+import 'dart:typed_data';
+
+import 'package:dio/dio.dart';
+
+import 'approov_transport_core.dart';
+
+class ApproovMappedDioRequest {
+  const ApproovMappedDioRequest({
+    required this.request,
+    required this.requestStream,
+    required this.replayableBodyBytes,
+  });
+
+  final ApproovTransportRequest request;
+  final Stream<Uint8List>? requestStream;
+  final Uint8List? replayableBodyBytes;
+}
+
+class ApproovDioRequestMapper {
+  const ApproovDioRequestMapper._();
+
+  static Future<ApproovMappedDioRequest> fromDio(
+    RequestOptions options,
+    Stream<Uint8List>? requestStream, {
+    required int maxBodyBytesForSigning,
+    required ApproovBodySigningPolicy bodySigningPolicy,
+  }) async {
+    final headers = headersFromDio(options.headers);
+
+    if (requestStream == null) {
+      return ApproovMappedDioRequest(
+        request: ApproovTransportRequest(
+          method: options.method,
+          uri: options.uri,
+          headers: headers,
+          bodyBytes: null,
+          bodyIsStreaming: false,
+        ),
+        requestStream: null,
+        replayableBodyBytes: null,
+      );
+    }
+
+    switch (bodySigningPolicy) {
+      case ApproovBodySigningPolicy.skipDigestForStreamingBodies:
+        return ApproovMappedDioRequest(
+          request: ApproovTransportRequest(
+            method: options.method,
+            uri: options.uri,
+            headers: headers,
+            bodyBytes: null,
+            bodyIsStreaming: true,
+          ),
+          requestStream: requestStream,
+          replayableBodyBytes: null,
+        );
+      case ApproovBodySigningPolicy.failIfBodyDigestRequiredAndStreaming:
+        throw DioException(
+          requestOptions: options,
+          type: DioExceptionType.unknown,
+          message:
+              'Streaming request bodies are not allowed by the configured '
+              'Approov body signing policy.',
+        );
+      case ApproovBodySigningPolicy.bufferUpToLimit:
+        final chunks = <Uint8List>[];
+        var total = 0;
+        var overLimit = false;
+        await for (final chunk in requestStream) {
+          chunks.add(chunk);
+          total += chunk.length;
+          if (total > maxBodyBytesForSigning) {
+            overLimit = true;
+          }
+        }
+        final bodyBytes = Uint8List(total);
+        var offset = 0;
+        for (final chunk in chunks) {
+          bodyBytes.setRange(offset, offset + chunk.length, chunk);
+          offset += chunk.length;
+        }
+        return ApproovMappedDioRequest(
+          request: ApproovTransportRequest(
+            method: options.method,
+            uri: options.uri,
+            headers: headers,
+            bodyBytes: overLimit ? null : bodyBytes,
+            bodyIsStreaming: overLimit,
+          ),
+          requestStream: Stream<Uint8List>.fromIterable(chunks),
+          replayableBodyBytes: bodyBytes,
+        );
+    }
+  }
+
+  static Map<String, List<String>> headersFromDio(
+    Map<String, dynamic> headers,
+  ) {
+    final result = <String, List<String>>{};
+    for (final entry in headers.entries) {
+      final value = entry.value;
+      if (value == null) continue;
+      if (value is Iterable) {
+        result[entry.key] = value.map((item) => '$item').toList();
+      } else {
+        result[entry.key] = ['$value'];
+      }
+    }
+    return result;
+  }
+
+  static Map<String, dynamic> headersToDio(
+    Map<String, List<String>> headers, {
+    bool lowercase = false,
+  }) {
+    final result = <String, dynamic>{};
+    for (final entry in headers.entries) {
+      final name = lowercase ? entry.key.toLowerCase() : entry.key;
+      if (entry.value.length == 1) {
+        result[name] = entry.value.single;
+      } else {
+        result[name] = List<String>.unmodifiable(entry.value);
+      }
+    }
+    return result;
+  }
+
+  static Stream<Uint8List>? streamForPreparedRequest(
+    ApproovPreparedRequest prepared,
+    Stream<Uint8List>? originalReplayableStream,
+  ) {
+    if (prepared.bodyStream != null) return prepared.bodyStream;
+    if (prepared.bodyBytes != null) {
+      return Stream<Uint8List>.value(prepared.bodyBytes!);
+    }
+    return originalReplayableStream;
+  }
+}

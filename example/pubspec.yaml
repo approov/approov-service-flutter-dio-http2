@@ -1,0 +1,16 @@
+name: approov_service_flutter_dio_http2_example
+description: Example for approov_service_flutter_dio_http2.
+publish_to: none
+
+environment:
+  sdk: ">=3.3.0 <4.0.0"
+
+dependencies:
+  flutter:
+    sdk: flutter
+  dio: ^5.9.0
+  approov_service_flutter_dio_http2:
+    path: ..
+
+flutter:
+  uses-material-design: true
