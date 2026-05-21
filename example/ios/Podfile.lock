@@ -1,0 +1,29 @@
+PODS:
+  - approov-ios-sdk (3.5.3)
+  - approov_service_flutter_dio_http2 (0.1.0):
+    - approov-ios-sdk (~> 3.5.3)
+    - Flutter
+  - Flutter (1.0.0)
+
+DEPENDENCIES:
+  - approov_service_flutter_dio_http2 (from `.symlinks/plugins/approov_service_flutter_dio_http2/ios`)
+  - Flutter (from `Flutter`)
+
+SPEC REPOS:
+  trunk:
+    - approov-ios-sdk
+
+EXTERNAL SOURCES:
+  approov_service_flutter_dio_http2:
+    :path: ".symlinks/plugins/approov_service_flutter_dio_http2/ios"
+  Flutter:
+    :path: Flutter
+
+SPEC CHECKSUMS:
+  approov-ios-sdk: 35e98cd69abe67059888b95e240cd0f1b310c0ea
+  approov_service_flutter_dio_http2: a109aa3325e98072455cd1b53ec9499363236b53
+  Flutter: cabc95a1d2626b1b06e7179b784ebcf0c0cde467
+
+PODFILE CHECKSUM: 3c63482e143d1b91d2d2560aee9fb04ecc74ac7e
+
+COCOAPODS: 1.16.2

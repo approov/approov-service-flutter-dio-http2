@@ -1,23 +1,38 @@
 import 'dart:async';
+import 'dart:convert';
+import 'dart:io';
 
 import 'package:approov_service_flutter_dio_http2/approov_service_flutter_dio_http2.dart';
 import 'package:dio/dio.dart';
 import 'package:flutter/material.dart';
 
+const _helloUrl = 'https://shapes.approov.io/v1/hello';
+const _defaultShapesUrl = 'https://shapes.approov.io/v3/shapes';
+const _defaultShapesApiKey = 'yXClypapWNHIifHUWmBIyPFAm';
+
 void main() {
-  runApp(const ExampleApp());
+  runApp(const ShapesTestApp());
 }
 
-class ExampleApp extends StatefulWidget {
-  const ExampleApp({super.key});
+class ShapesTestApp extends StatefulWidget {
+  const ShapesTestApp({super.key});
 
   @override
-  State<ExampleApp> createState() => _ExampleAppState();
+  State<ShapesTestApp> createState() => _ShapesTestAppState();
 }
 
-class _ExampleAppState extends State<ExampleApp> {
-  final _dio = Dio();
+class _ShapesTestAppState extends State<ShapesTestApp> {
+  final _dio = Dio(
+    BaseOptions(
+      responseType: ResponseType.plain,
+      validateStatus: (_) => true,
+    ),
+  );
+  final _results = <_TestResult>[];
+  var _running = false;
+  var _initialized = false;
   String _status = 'Idle';
+  String _shape = '';
 
   @override
   void initState() {
@@ -27,57 +42,354 @@ class _ExampleAppState extends State<ExampleApp> {
       redirectPolicy: ApproovRedirectPolicy.manual,
       bodySigningPolicy: ApproovBodySigningPolicy.bufferUpToLimit,
     );
+    unawaited(_runFromLaunchConfig());
   }
 
-  Future<void> _initializeAndFetch() async {
-    setState(() => _status = 'Initializing');
+  @override
+  void dispose() {
+    _dio.close(force: true);
+    super.dispose();
+  }
+
+  Future<void> _runFromLaunchConfig() async {
+    final config = _ShapesConfig.fromProcess();
+    if (!config.hasApproovConfig) return;
+    await _runAll(config);
+  }
+
+  Future<void> _runAll([_ShapesConfig? provided]) async {
+    final config = provided ?? _ShapesConfig.fromProcess();
+    if (!config.hasApproovConfig) {
+      setState(() {
+        _status = 'Missing configuration';
+        _results
+          ..clear()
+          ..add(
+            const _TestResult(
+              name: 'Configuration',
+              passed: false,
+              detail:
+                  'Pass APPROOV_CONFIG and optionally APPROOV_DEV_KEY as Dart '
+                  'defines, environment variables, or launch arguments.',
+            ),
+          );
+      });
+      return;
+    }
+
+    setState(() {
+      _running = true;
+      _status = 'Running Shapes API checks';
+      _shape = '';
+      _results.clear();
+    });
+
     try {
-      await ApproovService.initialize('<initial-config>');
-      final response = await _dio.get('https://api.example.com/v1/data');
-      setState(() => _status = 'GET ${response.statusCode}');
+      await _initializeApproov(config);
+      await _runHelloCheck();
+      await _runTokenCheck(config);
+      await _runSignedTokenCheck(config);
+
+      final passed = _results.every((result) => result.passed);
+      setState(() => _status = passed ? 'PASS' : 'FAIL');
+      // Deliberately avoid logging config, dev key, token, or signature values.
+      // ignore: avoid_print
+      print('APPROOV_DIO_HTTP2_SHAPES_RESULT: ${passed ? 'PASS' : 'FAIL'}');
     } catch (error) {
-      setState(() => _status = '$error');
+      _record('Unexpected failure', false, '$error');
+      setState(() => _status = 'FAIL');
+      // ignore: avoid_print
+      print('APPROOV_DIO_HTTP2_SHAPES_RESULT: FAIL $error');
+    } finally {
+      ApproovService.disableMessageSigning();
+      ApproovService.setServiceMutator(null);
+      setState(() => _running = false);
     }
   }
 
-  Future<void> _post() async {
-    setState(() => _status = 'Posting');
-    try {
-      final response = await _dio.post(
-        'https://api.example.com/v1/data',
-        data: {'hello': 'world'},
-      );
-      setState(() => _status = 'POST ${response.statusCode}');
-    } catch (error) {
-      setState(() => _status = '$error');
+  Future<void> _initializeApproov(_ShapesConfig config) async {
+    if (_initialized) return;
+    ApproovService.setLoggingLevel(ApproovLogLevel.TRACE);
+    ApproovService.setApproovHeader('Approov-Token', '');
+    ApproovService.setApproovTraceIDHeader('Approov-TraceID');
+    await ApproovService.initialize(config.approovConfig, 'dio-http2-shapes');
+    if (config.devKey.isNotEmpty) {
+      await ApproovService.setDevKey(config.devKey);
     }
+    _initialized = true;
+  }
+
+  Future<void> _runHelloCheck() async {
+    final response = await _dio.get<String>(_helloUrl);
+    final passed = _is2xx(response);
+    _record(
+      'Shapes connectivity',
+      passed,
+      'GET /v1/hello status=${response.statusCode} '
+          'httpVersion=${_httpVersion(response)}',
+    );
+  }
+
+  Future<void> _runTokenCheck(_ShapesConfig config) async {
+    ApproovService.disableMessageSigning();
+    final recorder = _HeaderRecordingMutator();
+    ApproovService.setServiceMutator(recorder);
+
+    final response = await _dio.get<String>(
+      config.shapesUrl,
+      options: Options(headers: {'api-key': config.apiKey}),
+    );
+    final tokenHeaderName = recorder.lastMutations?.tokenHeaderKey;
+    final tokenHeaderPresent = tokenHeaderName != null &&
+        recorder.lastHeaderValue(tokenHeaderName) != null;
+    final passed = _is2xx(response) && tokenHeaderPresent;
+
+    _updateShape(response);
+    _record(
+      'Approov token',
+      passed,
+      'GET /v3/shapes status=${response.statusCode} '
+          'httpVersion=${_httpVersion(response)} tokenHeader=$tokenHeaderPresent',
+    );
+  }
+
+  Future<void> _runSignedTokenCheck(_ShapesConfig config) async {
+    final recorder = _HeaderRecordingMutator();
+    ApproovService.setServiceMutator(recorder);
+    ApproovService.enableMessageSigning(
+      defaultFactory: _messageSigningFactory(config.messageSigningMode),
+    );
+
+    final response = await _dio.get<String>(
+      config.shapesUrl,
+      options: Options(headers: {'api-key': config.apiKey}),
+    );
+    final signaturePresent = recorder.lastHeaderValue('signature') != null;
+    final signatureInputPresent =
+        recorder.lastHeaderValue('signature-input') != null;
+    final debugDigestPresent =
+        recorder.lastHeaderValue('signature-base-digest') != null;
+    final tokenHeaderName = recorder.lastMutations?.tokenHeaderKey;
+    final tokenHeaderPresent = tokenHeaderName != null &&
+        recorder.lastHeaderValue(tokenHeaderName) != null;
+    final passed = _is2xx(response) &&
+        tokenHeaderPresent &&
+        signaturePresent &&
+        signatureInputPresent &&
+        debugDigestPresent;
+
+    _updateShape(response);
+    _record(
+      'Approov token + message signing',
+      passed,
+      'GET /v3/shapes status=${response.statusCode} '
+          'httpVersion=${_httpVersion(response)} tokenHeader=$tokenHeaderPresent '
+          'signature=$signaturePresent signatureInput=$signatureInputPresent '
+          'baseDigest=$debugDigestPresent mode=${config.messageSigningMode}',
+    );
+  }
+
+  SignatureParametersFactory _messageSigningFactory(String mode) {
+    final factory = SignatureParametersFactory.generateDefaultFactory()
+      ..setDebugMode(true);
+    if (mode == 'account') {
+      factory.setUseAccountMessageSigning();
+    } else {
+      factory.setUseInstallMessageSigning();
+    }
+    return factory;
+  }
+
+  bool _is2xx(Response<String> response) {
+    final status = response.statusCode;
+    return status != null && status >= 200 && status < 300;
+  }
+
+  String _httpVersion(Response response) {
+    return '${response.extra[HttpClientAdapter.extraKeyHttpVersion] ?? 'unknown'}';
+  }
+
+  void _updateShape(Response<String> response) {
+    if (!_is2xx(response) || response.data == null) return;
+    try {
+      final json = jsonDecode(response.data!) as Map<String, dynamic>;
+      final shape = json['shape'];
+      if (shape is String && shape.isNotEmpty) {
+        setState(() => _shape = shape);
+      }
+    } catch (_) {
+      // The response was valid HTTP but not a Shapes JSON payload.
+    }
+  }
+
+  void _record(String name, bool passed, String detail) {
+    setState(() {
+      _results.add(_TestResult(name: name, passed: passed, detail: detail));
+    });
   }
 
   @override
   Widget build(BuildContext context) {
+    final colorScheme = Theme.of(context).colorScheme;
     return MaterialApp(
       home: Scaffold(
-        appBar: AppBar(title: const Text('Approov Dio HTTP/2')),
-        body: Padding(
-          padding: const EdgeInsets.all(24),
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            children: [
-              FilledButton(
-                onPressed: _initializeAndFetch,
-                child: const Text('Initialize and GET'),
-              ),
-              const SizedBox(height: 12),
-              OutlinedButton(
-                onPressed: _post,
-                child: const Text('POST'),
-              ),
-              const SizedBox(height: 24),
-              Text(_status),
+        appBar: AppBar(title: const Text('Approov Dio HTTP/2 Shapes')),
+        body: ListView(
+          padding: const EdgeInsets.all(20),
+          children: [
+            FilledButton.icon(
+              onPressed: _running ? null : () => unawaited(_runAll()),
+              icon: _running
+                  ? const SizedBox.square(
+                      dimension: 18,
+                      child: CircularProgressIndicator(strokeWidth: 2),
+                    )
+                  : const Icon(Icons.play_arrow),
+              label: const Text('Run Shapes checks'),
+            ),
+            const SizedBox(height: 20),
+            Text(
+              _status,
+              style: Theme.of(context).textTheme.titleLarge,
+            ),
+            if (_shape.isNotEmpty) ...[
+              const SizedBox(height: 8),
+              Text('Last shape: $_shape'),
             ],
-          ),
+            const SizedBox(height: 20),
+            for (final result in _results)
+              Padding(
+                padding: const EdgeInsets.only(bottom: 12),
+                child: DecoratedBox(
+                  decoration: BoxDecoration(
+                    border: Border.all(
+                      color: result.passed
+                          ? colorScheme.primary
+                          : colorScheme.error,
+                    ),
+                    borderRadius: BorderRadius.circular(8),
+                  ),
+                  child: Padding(
+                    padding: const EdgeInsets.all(12),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(
+                          '${result.passed ? 'PASS' : 'FAIL'}  ${result.name}',
+                          style: Theme.of(context).textTheme.titleMedium,
+                        ),
+                        const SizedBox(height: 6),
+                        SelectableText(result.detail),
+                      ],
+                    ),
+                  ),
+                ),
+              ),
+          ],
         ),
       ),
     );
+  }
+}
+
+class _ShapesConfig {
+  const _ShapesConfig({
+    required this.approovConfig,
+    required this.devKey,
+    required this.shapesUrl,
+    required this.apiKey,
+    required this.messageSigningMode,
+  });
+
+  factory _ShapesConfig.fromProcess() {
+    final args = _LaunchArgs(Platform.executableArguments);
+    final environment = Platform.environment;
+    return _ShapesConfig(
+      approovConfig: environment['APPROOV_CONFIG'] ??
+          args.value('approov-config') ??
+          const String.fromEnvironment('APPROOV_CONFIG'),
+      devKey: environment['APPROOV_DEV_KEY'] ??
+          args.value('approov-dev-key') ??
+          const String.fromEnvironment('APPROOV_DEV_KEY'),
+      shapesUrl: environment['APPROOV_SHAPES_URL'] ??
+          args.value('approov-shapes-url') ??
+          const String.fromEnvironment(
+            'APPROOV_SHAPES_URL',
+            defaultValue: _defaultShapesUrl,
+          ),
+      apiKey: environment['APPROOV_SHAPES_API_KEY'] ??
+          args.value('approov-shapes-api-key') ??
+          const String.fromEnvironment(
+            'APPROOV_SHAPES_API_KEY',
+            defaultValue: _defaultShapesApiKey,
+          ),
+      messageSigningMode: (environment['APPROOV_MESSAGE_SIGNING_MODE'] ??
+              args.value('approov-message-signing-mode') ??
+              const String.fromEnvironment(
+                'APPROOV_MESSAGE_SIGNING_MODE',
+                defaultValue: 'install',
+              ))
+          .toLowerCase(),
+    );
+  }
+
+  final String approovConfig;
+  final String devKey;
+  final String shapesUrl;
+  final String apiKey;
+  final String messageSigningMode;
+
+  bool get hasApproovConfig => approovConfig.isNotEmpty;
+}
+
+class _HeaderRecordingMutator extends ApproovServiceMutator {
+  ApproovRequestMutations? lastMutations;
+  Map<String, List<String>> lastHeaders = const {};
+
+  @override
+  FutureOr<void> handleInterceptorProcessedRequest(
+    dynamic request,
+    ApproovRequestMutations changes,
+  ) {
+    final headers = <String, List<String>>{};
+    request.headers.forEach((String name, List<String> values) {
+      headers[name.toLowerCase()] = List<String>.unmodifiable(values);
+    });
+    lastHeaders = headers;
+    lastMutations = changes;
+  }
+
+  String? lastHeaderValue(String name) {
+    final values = lastHeaders[name.toLowerCase()];
+    if (values == null || values.isEmpty) return null;
+    return values.join(', ');
+  }
+}
+
+class _TestResult {
+  const _TestResult({
+    required this.name,
+    required this.passed,
+    required this.detail,
+  });
+
+  final String name;
+  final bool passed;
+  final String detail;
+}
+
+class _LaunchArgs {
+  _LaunchArgs(this.args);
+
+  final List<String> args;
+
+  String? value(String key) {
+    final prefix = '--$key=';
+    for (final arg in args) {
+      if (arg.startsWith(prefix)) return arg.substring(prefix.length);
+    }
+    final index = args.indexOf('--$key');
+    if (index != -1 && index + 1 < args.length) return args[index + 1];
+    return null;
   }
 }

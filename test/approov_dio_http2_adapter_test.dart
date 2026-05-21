@@ -41,7 +41,8 @@ void main() {
     ]);
   });
 
-  test('manual redirect re-runs Approov preparation for redirected URI', () async {
+  test('manual redirect re-runs Approov preparation for redirected URI',
+      () async {
     final core = _FakeCore();
     final http2 = _RecordingAdapter([
       ResponseBody.fromString(
@@ -143,7 +144,8 @@ void main() {
     );
   });
 
-  test('body buffer limit replays body but marks request as streaming', () async {
+  test('body buffer limit replays body but marks request as streaming',
+      () async {
     final core = _FakeCore();
     final http2 = _RecordingAdapter([
       ResponseBody.fromString('ok', 200),
@@ -170,6 +172,228 @@ void main() {
       Uint8List.fromList([3]),
     ]);
   });
+
+  test('skip streaming body digest policy preserves original stream', () async {
+    final core = _FakeCore();
+    final http2 = _RecordingAdapter([
+      ResponseBody.fromString('ok', 200),
+    ]);
+    final adapter = ApproovDioHttp2Adapter(
+      core: core,
+      http2Adapter: http2,
+      bodySigningPolicy: ApproovBodySigningPolicy.skipDigestForStreamingBodies,
+    );
+
+    await adapter.fetch(
+      _options('POST', 'https://api.example.com/upload'),
+      Stream<Uint8List>.fromIterable([
+        Uint8List.fromList([4]),
+        Uint8List.fromList([5, 6]),
+      ]),
+      null,
+    );
+
+    expect(core.requests.single.bodyBytes, isNull);
+    expect(core.requests.single.bodyIsStreaming, isTrue);
+    expect(await http2.bodies.single!.toList(), [
+      Uint8List.fromList([4]),
+      Uint8List.fromList([5, 6]),
+    ]);
+  });
+
+  test('fail streaming body digest policy rejects before preparation',
+      () async {
+    final core = _FakeCore();
+    final http2 = _RecordingAdapter([
+      ResponseBody.fromString('ok', 200),
+    ]);
+    final adapter = ApproovDioHttp2Adapter(
+      core: core,
+      http2Adapter: http2,
+      bodySigningPolicy:
+          ApproovBodySigningPolicy.failIfBodyDigestRequiredAndStreaming,
+    );
+
+    await expectLater(
+      adapter.fetch(
+        _options('POST', 'https://api.example.com/upload'),
+        Stream<Uint8List>.value(Uint8List.fromList([1])),
+        null,
+      ),
+      throwsA(isA<DioException>()),
+    );
+    expect(core.requests, isEmpty);
+    expect(http2.requests, isEmpty);
+  });
+
+  test('force no connection pinning result fails before transport fetch',
+      () async {
+    final core = _FakeCore(forceNoConnection: true);
+    final http2 = _RecordingAdapter([
+      ResponseBody.fromString('ok', 200),
+    ]);
+    final adapter = ApproovDioHttp2Adapter(
+      core: core,
+      http2Adapter: http2,
+    );
+
+    await expectLater(
+      adapter.fetch(
+        _options('GET', 'https://api.example.com/pinned'),
+        null,
+        null,
+      ),
+      throwsA(isA<DioException>()),
+    );
+    expect(core.pinningUris, [Uri.parse('https://api.example.com/pinned')]);
+    expect(http2.requests, isEmpty);
+  });
+
+  test('requests that bypass pinning do not prepare pinning config', () async {
+    final core = _FakeCore(
+      prepare: (request) => ApproovPreparedRequest.fromRequest(
+        request,
+        shouldApplyPinning: false,
+      ),
+    );
+    final http2 = _RecordingAdapter([
+      ResponseBody.fromString('ok', 200),
+    ]);
+    final adapter = ApproovDioHttp2Adapter(
+      core: core,
+      http2Adapter: http2,
+    );
+
+    await adapter.fetch(
+      _options('GET', 'https://api.example.com/unpinned'),
+      null,
+      null,
+    );
+
+    expect(core.pinningUris, isEmpty);
+    expect(http2.requests, hasLength(1));
+  });
+
+  test('pinning config is cached until config epoch changes', () async {
+    final core = _FakeCore();
+    final http2 = _RecordingAdapter([
+      ResponseBody.fromString('one', 200),
+      ResponseBody.fromString('two', 200),
+      ResponseBody.fromString('three', 200),
+    ]);
+    final adapter = ApproovDioHttp2Adapter(
+      core: core,
+      http2Adapter: http2,
+    );
+
+    await adapter.fetch(
+      _options('GET', 'https://api.example.com/one'),
+      null,
+      null,
+    );
+    await adapter.fetch(
+      _options('GET', 'https://api.example.com/two'),
+      null,
+      null,
+    );
+    core.currentConfigEpoch = 2;
+    await adapter.fetch(
+      _options('GET', 'https://api.example.com/three'),
+      null,
+      null,
+    );
+
+    expect(core.pinningUris, [
+      Uri.parse('https://api.example.com/one'),
+      Uri.parse('https://api.example.com/three'),
+    ]);
+  });
+
+  test('missing redirect location throws a Dio exception', () async {
+    final adapter = ApproovDioHttp2Adapter(
+      core: _FakeCore(),
+      http2Adapter: _RecordingAdapter([
+        ResponseBody.fromString('', 302),
+      ]),
+    );
+
+    await expectLater(
+      adapter.fetch(
+        _options('GET', 'https://api.example.com/old'),
+        null,
+        null,
+      ),
+      throwsA(isA<DioException>()),
+    );
+  });
+
+  test('redirect preserves response when max redirects is exhausted', () async {
+    final adapter = ApproovDioHttp2Adapter(
+      core: _FakeCore(),
+      http2Adapter: _RecordingAdapter([
+        ResponseBody.fromString(
+          '',
+          302,
+          headers: {
+            'location': ['/new'],
+          },
+        ),
+      ]),
+    );
+
+    final response = await adapter.fetch(
+      _options('GET', 'https://api.example.com/old', maxRedirects: 0),
+      null,
+      null,
+    );
+
+    expect(response.statusCode, 302);
+  });
+
+  test('non-buffered request body cannot be replayed for preserving redirect',
+      () async {
+    final adapter = ApproovDioHttp2Adapter(
+      core: _FakeCore(),
+      http2Adapter: _RecordingAdapter([
+        ResponseBody.fromString(
+          '',
+          307,
+          headers: {
+            'location': ['/new'],
+          },
+        ),
+      ]),
+      bodySigningPolicy: ApproovBodySigningPolicy.skipDigestForStreamingBodies,
+    );
+
+    await expectLater(
+      adapter.fetch(
+        _options('POST', 'https://api.example.com/upload'),
+        Stream<Uint8List>.value(Uint8List.fromList([1])),
+        null,
+      ),
+      throwsA(isA<DioException>()),
+    );
+  });
+
+  test('cancel future is passed to delegate transport', () async {
+    final http2 = _RecordingAdapter([
+      ResponseBody.fromString('ok', 200),
+    ]);
+    final adapter = ApproovDioHttp2Adapter(
+      core: _FakeCore(),
+      http2Adapter: http2,
+    );
+    final cancelFuture = Completer<void>().future;
+
+    await adapter.fetch(
+      _options('GET', 'https://api.example.com/cancel'),
+      null,
+      cancelFuture,
+    );
+
+    expect(http2.cancelFutures.single, same(cancelFuture));
+  });
 }
 
 RequestOptions _options(
@@ -189,11 +413,16 @@ RequestOptions _options(
 }
 
 class _FakeCore extends ApproovTransportCore {
-  _FakeCore({ApproovPreparedRequest Function(ApproovTransportRequest)? prepare})
-      : _prepare = prepare;
+  _FakeCore({
+    ApproovPreparedRequest Function(ApproovTransportRequest)? prepare,
+    bool forceNoConnection = false,
+  })  : _prepare = prepare,
+        _forceNoConnection = forceNoConnection;
 
   final ApproovPreparedRequest Function(ApproovTransportRequest)? _prepare;
+  final bool _forceNoConnection;
   final requests = <ApproovTransportRequest>[];
+  final pinningUris = <Uri>[];
   final invalidatedHosts = <String>[];
 
   @override
@@ -206,7 +435,11 @@ class _FakeCore extends ApproovTransportCore {
 
   @override
   Future<ApproovPinningConfig> preparePinningForUri(Uri uri) async {
-    return ApproovPinningConfig(configEpoch: currentConfigEpoch);
+    pinningUris.add(uri);
+    return ApproovPinningConfig(
+      configEpoch: currentConfigEpoch,
+      forceNoConnection: _forceNoConnection,
+    );
   }
 
   @override
@@ -237,6 +470,7 @@ class _RecordingAdapter implements HttpClientAdapter {
   final List<ResponseBody> _responses;
   final requests = <RequestOptions>[];
   final bodies = <Stream<Uint8List>?>[];
+  final cancelFutures = <Future<void>?>[];
 
   @override
   Future<ResponseBody> fetch(
@@ -246,6 +480,7 @@ class _RecordingAdapter implements HttpClientAdapter {
   ) async {
     requests.add(options);
     bodies.add(requestStream);
+    cancelFutures.add(cancelFuture);
     return _responses.removeAt(0);
   }
 
