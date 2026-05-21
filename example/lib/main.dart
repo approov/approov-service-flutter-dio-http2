@@ -8,6 +8,7 @@ import 'package:flutter/material.dart';
 
 const _helloUrl = 'https://shapes.approov.io/v1/hello';
 const _defaultShapesUrl = 'https://shapes.approov.io/v3/shapes';
+const _defaultEchoUrl = 'https://httpbin.org/anything';
 const _defaultShapesApiKey = 'yXClypapWNHIifHUWmBIyPFAm';
 
 void main() {
@@ -86,7 +87,12 @@ class _ShapesTestAppState extends State<ShapesTestApp> {
 
     try {
       await _initializeApproov(config);
+      await _runDirectServiceApiCheck(config);
       await _runHelloCheck();
+      await _runEchoCheck(config);
+      await _runSignedEchoCheck(config);
+      await _runCustomHeaderBindingEchoCheck(config);
+      await _runExcludedEchoCheck(config);
       await _runTokenCheck(config);
       await _runSignedTokenCheck(config);
 
@@ -101,8 +107,7 @@ class _ShapesTestAppState extends State<ShapesTestApp> {
       // ignore: avoid_print
       print('APPROOV_DIO_HTTP2_SHAPES_RESULT: FAIL $error');
     } finally {
-      ApproovService.disableMessageSigning();
-      ApproovService.setServiceMutator(null);
+      _resetApproovRequestConfig();
       setState(() => _running = false);
     }
   }
@@ -119,6 +124,33 @@ class _ShapesTestAppState extends State<ShapesTestApp> {
     _initialized = true;
   }
 
+  void _resetApproovRequestConfig() {
+    ApproovService.disableMessageSigning();
+    ApproovService.setServiceMutator(null);
+    ApproovService.setApproovHeader('Approov-Token', '');
+    ApproovService.setApproovTraceIDHeader('Approov-TraceID');
+    ApproovService.setBindingHeader('');
+  }
+
+  Future<void> _runDirectServiceApiCheck(_ShapesConfig config) async {
+    _resetApproovRequestConfig();
+    final token = await ApproovService.fetchToken(config.echoUrl);
+    final pins = await ApproovService.getPins('public-key-sha256');
+    final echoHost = Uri.parse(config.echoUrl).host;
+    final shapesHost = Uri.parse(config.shapesUrl).host;
+    final echoPins = pins[echoHost];
+    final shapesPins = pins[shapesHost];
+    final echoPinned = echoPins is List && echoPins.isNotEmpty;
+    final shapesPinned = shapesPins is List && shapesPins.isNotEmpty;
+
+    _record(
+      'Direct service APIs',
+      token.isNotEmpty && echoPinned && shapesPinned,
+      'fetchToken=true getPins[$echoHost]=$echoPinned '
+          'getPins[$shapesHost]=$shapesPinned',
+    );
+  }
+
   Future<void> _runHelloCheck() async {
     final response = await _dio.get<String>(_helloUrl);
     final passed = _is2xx(response);
@@ -130,8 +162,265 @@ class _ShapesTestAppState extends State<ShapesTestApp> {
     );
   }
 
+  Future<void> _runEchoCheck(_ShapesConfig config) async {
+    _resetApproovRequestConfig();
+    final recorder = _HeaderRecordingMutator();
+    ApproovService.setServiceMutator(recorder);
+
+    final response = await _dio.post<String>(
+      config.echoUrl,
+      data: const {'probe': 'dio-http2'},
+      options: Options(
+        headers: const {'x-approov-dio-http2-test': 'echo-check'},
+        contentType: Headers.jsonContentType,
+      ),
+    );
+
+    var headerEchoed = false;
+    var bodyEchoed = false;
+    var tokenHeaderEchoed = false;
+    if (_is2xx(response) && response.data != null) {
+      try {
+        final echoed = jsonDecode(response.data!) as Map<String, dynamic>;
+        final headers = echoed['headers'] as Map<String, dynamic>?;
+        final body = echoed['json'] as Map<String, dynamic>?;
+        final tokenHeaderName = recorder.lastMutations?.tokenHeaderKey;
+        headerEchoed =
+            _echoedHeader(headers, 'x-approov-dio-http2-test') == 'echo-check';
+        tokenHeaderEchoed = tokenHeaderName != null &&
+            _echoedHeader(headers, tokenHeaderName) != null;
+        bodyEchoed = body?['probe'] == 'dio-http2';
+      } catch (_) {
+        headerEchoed = false;
+        bodyEchoed = false;
+        tokenHeaderEchoed = false;
+      }
+    }
+    final tokenHeaderName = recorder.lastMutations?.tokenHeaderKey;
+    final tokenHeaderPresent = tokenHeaderName != null &&
+        recorder.lastHeaderValue(tokenHeaderName) != null;
+
+    _record(
+      'HTTP/2 token echo',
+      _is2xx(response) &&
+          headerEchoed &&
+          bodyEchoed &&
+          tokenHeaderPresent &&
+          tokenHeaderEchoed,
+      'POST httpbin status=${response.statusCode} '
+          'httpVersion=${_httpVersion(response)} headerEcho=$headerEchoed '
+          'bodyEcho=$bodyEchoed tokenHeader=$tokenHeaderPresent '
+          'tokenEcho=$tokenHeaderEchoed',
+    );
+  }
+
+  Future<void> _runSignedEchoCheck(_ShapesConfig config) async {
+    _resetApproovRequestConfig();
+    final recorder = _HeaderRecordingMutator();
+    ApproovService.setServiceMutator(recorder);
+    ApproovService.enableMessageSigning(
+      defaultFactory: _messageSigningFactory(config.messageSigningMode),
+    );
+
+    final response = await _dio.post<String>(
+      config.echoUrl,
+      data: const {'probe': 'signed-dio-http2'},
+      options: Options(
+        headers: const {'x-approov-dio-http2-test': 'signed-echo-check'},
+        contentType: Headers.jsonContentType,
+      ),
+    );
+
+    var bodyEchoed = false;
+    var tokenHeaderEchoed = false;
+    var signatureEchoed = false;
+    var signatureInputEchoed = false;
+    var debugDigestEchoed = false;
+    if (_is2xx(response) && response.data != null) {
+      try {
+        final echoed = jsonDecode(response.data!) as Map<String, dynamic>;
+        final headers = echoed['headers'] as Map<String, dynamic>?;
+        final body = echoed['json'] as Map<String, dynamic>?;
+        final tokenHeaderName = recorder.lastMutations?.tokenHeaderKey;
+        bodyEchoed = body?['probe'] == 'signed-dio-http2';
+        tokenHeaderEchoed = tokenHeaderName != null &&
+            _echoedHeader(headers, tokenHeaderName) != null;
+        signatureEchoed = _echoedHeader(headers, 'signature') != null;
+        signatureInputEchoed =
+            _echoedHeader(headers, 'signature-input') != null;
+        debugDigestEchoed =
+            _echoedHeader(headers, 'signature-base-digest') != null;
+      } catch (_) {
+        bodyEchoed = false;
+        tokenHeaderEchoed = false;
+        signatureEchoed = false;
+        signatureInputEchoed = false;
+        debugDigestEchoed = false;
+      }
+    }
+
+    final tokenHeaderName = recorder.lastMutations?.tokenHeaderKey;
+    final tokenHeaderPresent = tokenHeaderName != null &&
+        recorder.lastHeaderValue(tokenHeaderName) != null;
+    final signaturePresent = recorder.lastHeaderValue('signature') != null;
+    final signatureInputPresent =
+        recorder.lastHeaderValue('signature-input') != null;
+    final debugDigestPresent =
+        recorder.lastHeaderValue('signature-base-digest') != null;
+
+    _record(
+      'HTTP/2 signed echo',
+      _is2xx(response) &&
+          bodyEchoed &&
+          tokenHeaderPresent &&
+          tokenHeaderEchoed &&
+          signaturePresent &&
+          signatureEchoed &&
+          signatureInputPresent &&
+          signatureInputEchoed &&
+          debugDigestPresent &&
+          debugDigestEchoed,
+      'POST httpbin status=${response.statusCode} '
+          'httpVersion=${_httpVersion(response)} bodyEcho=$bodyEchoed '
+          'tokenHeader=$tokenHeaderPresent tokenEcho=$tokenHeaderEchoed '
+          'signature=$signaturePresent signatureEcho=$signatureEchoed '
+          'signatureInput=$signatureInputPresent '
+          'signatureInputEcho=$signatureInputEchoed '
+          'baseDigest=$debugDigestPresent baseDigestEcho=$debugDigestEchoed',
+    );
+  }
+
+  Future<void> _runCustomHeaderBindingEchoCheck(_ShapesConfig config) async {
+    _resetApproovRequestConfig();
+    const tokenHeader = 'Authorization';
+    const traceHeader = 'X-Approov-Trace';
+    const bindingHeader = 'X-Approov-Binding';
+    const bindingValue = 'binding-demo';
+    const customHeader = 'X-Custom-Client-Header';
+    const customValue = 'custom-client-value';
+    final recorder = _HeaderRecordingMutator();
+    ApproovService.setApproovHeader(tokenHeader, 'Bearer ');
+    ApproovService.setApproovTraceIDHeader(traceHeader);
+    ApproovService.setBindingHeader(bindingHeader);
+    ApproovService.setServiceMutator(recorder);
+
+    final response = await _dio.post<String>(
+      config.echoUrl,
+      data: const {'probe': 'custom-headers-binding'},
+      options: Options(
+        headers: const {
+          bindingHeader: bindingValue,
+          customHeader: customValue,
+        },
+        contentType: Headers.jsonContentType,
+      ),
+    );
+
+    var bodyEchoed = false;
+    var tokenEchoed = false;
+    var traceEchoed = false;
+    var bindingEchoed = false;
+    var customEchoed = false;
+    if (_is2xx(response) && response.data != null) {
+      try {
+        final echoed = jsonDecode(response.data!) as Map<String, dynamic>;
+        final headers = echoed['headers'] as Map<String, dynamic>?;
+        final body = echoed['json'] as Map<String, dynamic>?;
+        bodyEchoed = body?['probe'] == 'custom-headers-binding';
+        tokenEchoed = _echoedHeader(headers, tokenHeader)?.startsWith(
+              'Bearer ',
+            ) ==
+            true;
+        traceEchoed = _echoedHeader(headers, traceHeader) != null;
+        bindingEchoed = _echoedHeader(headers, bindingHeader) == bindingValue;
+        customEchoed = _echoedHeader(headers, customHeader) == customValue;
+      } catch (_) {
+        bodyEchoed = false;
+        tokenEchoed = false;
+        traceEchoed = false;
+        bindingEchoed = false;
+        customEchoed = false;
+      }
+    }
+
+    final tokenHeaderPresent =
+        recorder.lastHeaderValue(tokenHeader)?.startsWith('Bearer ') == true;
+    final traceHeaderPresent = recorder.lastHeaderValue(traceHeader) != null;
+
+    _record(
+      'Custom headers + binding',
+      _is2xx(response) &&
+          bodyEchoed &&
+          tokenHeaderPresent &&
+          tokenEchoed &&
+          traceHeaderPresent &&
+          traceEchoed &&
+          bindingEchoed &&
+          customEchoed,
+      'POST httpbin status=${response.statusCode} '
+          'httpVersion=${_httpVersion(response)} bodyEcho=$bodyEchoed '
+          'authHeader=$tokenHeaderPresent authEcho=$tokenEchoed '
+          'traceHeader=$traceHeaderPresent traceEcho=$traceEchoed '
+          'bindingEcho=$bindingEchoed customEcho=$customEchoed',
+    );
+  }
+
+  Future<void> _runExcludedEchoCheck(_ShapesConfig config) async {
+    _resetApproovRequestConfig();
+    final exclusionRegex = '^${RegExp.escape(config.echoUrl)}\$';
+    ApproovService.addExclusionURLRegex(exclusionRegex);
+    try {
+      final response = await _dio.post<String>(
+        config.echoUrl,
+        data: const {'probe': 'excluded'},
+        options: Options(
+          headers: const {'x-approov-excluded-test': 'excluded'},
+          contentType: Headers.jsonContentType,
+        ),
+      );
+
+      var bodyEchoed = false;
+      var excludedHeaderEchoed = false;
+      var tokenEchoed = false;
+      var traceEchoed = false;
+      if (_is2xx(response) && response.data != null) {
+        try {
+          final echoed = jsonDecode(response.data!) as Map<String, dynamic>;
+          final headers = echoed['headers'] as Map<String, dynamic>?;
+          final body = echoed['json'] as Map<String, dynamic>?;
+          bodyEchoed = body?['probe'] == 'excluded';
+          excludedHeaderEchoed =
+              _echoedHeader(headers, 'x-approov-excluded-test') == 'excluded';
+          tokenEchoed = _echoedHeader(headers, 'Approov-Token') != null ||
+              _echoedHeader(headers, 'Authorization') != null;
+          traceEchoed = _echoedHeader(headers, 'Approov-TraceID') != null;
+        } catch (_) {
+          bodyEchoed = false;
+          excludedHeaderEchoed = false;
+          tokenEchoed = false;
+          traceEchoed = false;
+        }
+      }
+
+      _record(
+        'URL exclusion',
+        _is2xx(response) &&
+            bodyEchoed &&
+            excludedHeaderEchoed &&
+            !tokenEchoed &&
+            !traceEchoed,
+        'POST httpbin status=${response.statusCode} '
+            'httpVersion=${_httpVersion(response)} bodyEcho=$bodyEchoed '
+            'excludedHeaderEcho=$excludedHeaderEchoed '
+            'tokenEcho=$tokenEchoed traceEcho=$traceEchoed',
+      );
+    } finally {
+      ApproovService.removeExclusionURLRegex(exclusionRegex);
+    }
+  }
+
   Future<void> _runTokenCheck(_ShapesConfig config) async {
-    ApproovService.disableMessageSigning();
+    _resetApproovRequestConfig();
     final recorder = _HeaderRecordingMutator();
     ApproovService.setServiceMutator(recorder);
 
@@ -154,6 +443,7 @@ class _ShapesTestAppState extends State<ShapesTestApp> {
   }
 
   Future<void> _runSignedTokenCheck(_ShapesConfig config) async {
+    _resetApproovRequestConfig();
     final recorder = _HeaderRecordingMutator();
     ApproovService.setServiceMutator(recorder);
     ApproovService.enableMessageSigning(
@@ -207,6 +497,17 @@ class _ShapesTestAppState extends State<ShapesTestApp> {
 
   String _httpVersion(Response response) {
     return '${response.extra[HttpClientAdapter.extraKeyHttpVersion] ?? 'unknown'}';
+  }
+
+  String? _echoedHeader(Map<String, dynamic>? headers, String name) {
+    if (headers == null) return null;
+    final lowerName = name.toLowerCase();
+    for (final entry in headers.entries) {
+      if (entry.key.toLowerCase() == lowerName) {
+        return '${entry.value}';
+      }
+    }
+    return null;
   }
 
   void _updateShape(Response<String> response) {
@@ -297,6 +598,7 @@ class _ShapesConfig {
     required this.approovConfig,
     required this.devKey,
     required this.shapesUrl,
+    required this.echoUrl,
     required this.apiKey,
     required this.messageSigningMode,
   });
@@ -317,6 +619,12 @@ class _ShapesConfig {
             'APPROOV_SHAPES_URL',
             defaultValue: _defaultShapesUrl,
           ),
+      echoUrl: environment['APPROOV_ECHO_URL'] ??
+          args.value('approov-echo-url') ??
+          const String.fromEnvironment(
+            'APPROOV_ECHO_URL',
+            defaultValue: _defaultEchoUrl,
+          ),
       apiKey: environment['APPROOV_SHAPES_API_KEY'] ??
           args.value('approov-shapes-api-key') ??
           const String.fromEnvironment(
@@ -336,6 +644,7 @@ class _ShapesConfig {
   final String approovConfig;
   final String devKey;
   final String shapesUrl;
+  final String echoUrl;
   final String apiKey;
   final String messageSigningMode;
 

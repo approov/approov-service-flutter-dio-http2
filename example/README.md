@@ -3,9 +3,22 @@
 This example exercises the public Approov Shapes API through
 `ApproovDioHttp2Adapter`.
 
-It runs three checks:
+It runs eight checks:
 
+- Direct service APIs: `fetchToken` for the echo URL and `getPins` for
+  `httpbin.org` and `shapes.approov.io`.
 - `GET https://shapes.approov.io/v1/hello` for basic connectivity.
+- `POST https://httpbin.org/anything` with an automatically injected
+  `Approov-Token`, verifying the echoed method header and JSON body without
+  printing token material.
+- The same httpbin echo request with automatic HTTP message signing enabled,
+  verifying echoed `Approov-Token`, `Signature`, `Signature-Input`, and debug
+  `Signature-Base-Digest` headers without printing their values.
+- A custom-header echo request that changes the token header to
+  `Authorization: Bearer ...`, adds a custom trace header, applies a binding
+  header, and verifies all non-secret values are echoed back by httpbin.
+- A URL-exclusion echo request that verifies a protected domain can be excluded
+  from token and trace-header mutation.
 - `GET https://shapes.approov.io/v3/shapes` with the public Shapes API key and
   an automatically injected `Approov-Token`.
 - The same protected Shapes request with automatic HTTP message signing enabled.
@@ -38,6 +51,7 @@ flutter run \
   --dart-define=APPROOV_CONFIG='<initial-config>' \
   --dart-define=APPROOV_DEV_KEY='<development-key>' \
   --dart-define=APPROOV_SHAPES_URL='https://shapes.approov.io/v3/shapes' \
+  --dart-define=APPROOV_ECHO_URL='https://httpbin.org/anything' \
   --dart-define=APPROOV_SHAPES_API_KEY='yXClypapWNHIifHUWmBIyPFAm' \
   --dart-define=APPROOV_MESSAGE_SIGNING_MODE='install'
 ```
@@ -52,6 +66,7 @@ arguments:
 --approov-config=<initial-config>
 --approov-dev-key=<development-key>
 --approov-shapes-url=https://shapes.approov.io/v3/shapes
+--approov-echo-url=https://httpbin.org/anything
 --approov-shapes-api-key=yXClypapWNHIifHUWmBIyPFAm
 --approov-message-signing-mode=install
 ```
