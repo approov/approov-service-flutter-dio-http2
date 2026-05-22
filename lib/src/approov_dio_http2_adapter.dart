@@ -149,7 +149,8 @@ class ApproovDioHttp2Adapter implements HttpClientAdapter {
       final redirectUri = Uri.parse(location);
       final resolvedUri = _resolveRedirectUri(attempt.options.uri, redirectUri);
       redirects.add(
-        RedirectRecord(response.statusCode, attempt.options.method, redirectUri),
+        RedirectRecord(
+            response.statusCode, attempt.options.method, redirectUri),
       );
       remainingRedirects -= 1;
 
@@ -158,6 +159,7 @@ class ApproovDioHttp2Adapter implements HttpClientAdapter {
         resolvedUri,
         response.statusCode,
         remainingRedirects,
+        attempt.hasRequestBody,
         attempt.replayableBodyBytes,
       );
       options = redirected.options;
@@ -183,7 +185,8 @@ class ApproovDioHttp2Adapter implements HttpClientAdapter {
     if (pinning.forceNoConnection) {
       throw DioException.connectionError(
         requestOptions: options,
-        reason: 'Approov pinning forced no connection for ${prepared.uri.host}.',
+        reason:
+            'Approov pinning forced no connection for ${prepared.uri.host}.',
       );
     }
 
@@ -205,6 +208,10 @@ class ApproovDioHttp2Adapter implements HttpClientAdapter {
     return _PreparedAttempt(
       options: effectiveOptions,
       requestStream: effectiveStream,
+      hasRequestBody: requestStream != null ||
+          mapped.request.bodyBytes != null ||
+          prepared.bodyBytes != null ||
+          prepared.bodyStream != null,
       replayableBodyBytes: mapped.replayableBodyBytes ?? prepared.bodyBytes,
     );
   }
@@ -223,7 +230,8 @@ class ApproovDioHttp2Adapter implements HttpClientAdapter {
           error: exception,
         );
       case ApproovHttp2FallbackPolicy.protectedHttp1:
-        return _http1FallbackAdapter.fetch(options, requestStream, cancelFuture);
+        return _http1FallbackAdapter.fetch(
+            options, requestStream, cancelFuture);
     }
   }
 
@@ -257,6 +265,7 @@ class ApproovDioHttp2Adapter implements HttpClientAdapter {
     Uri redirectUri,
     int statusCode,
     int remainingRedirects,
+    bool hasRequestBody,
     Uint8List? replayableBodyBytes,
   ) {
     var method = previous.method;
@@ -265,21 +274,21 @@ class ApproovDioHttp2Adapter implements HttpClientAdapter {
         : Stream<Uint8List>.value(replayableBodyBytes);
     var headers = Map<String, dynamic>.of(previous.headers);
 
-    final shouldRewriteToGet =
-        statusCode == 303 || ((statusCode == 301 || statusCode == 302) &&
+    final shouldRewriteToGet = statusCode == 303 ||
+        ((statusCode == 301 || statusCode == 302) &&
             previous.method.toUpperCase() == 'POST');
     if (shouldRewriteToGet && previous.method.toUpperCase() != 'HEAD') {
       method = 'GET';
       requestStream = null;
       headers = _withoutBodyHeaders(headers);
     } else if (requestStream == null &&
+        hasRequestBody &&
         previous.method.toUpperCase() != 'GET' &&
         previous.method.toUpperCase() != 'HEAD') {
       throw DioException(
         requestOptions: previous,
         type: DioExceptionType.unknown,
-        message:
-            'Cannot replay a non-buffered request body for redirect to '
+        message: 'Cannot replay a non-buffered request body for redirect to '
             '$redirectUri.',
       );
     }
@@ -332,11 +341,13 @@ class _PreparedAttempt {
   const _PreparedAttempt({
     required this.options,
     required this.requestStream,
+    required this.hasRequestBody,
     required this.replayableBodyBytes,
   });
 
   final RequestOptions options;
   final Stream<Uint8List>? requestStream;
+  final bool hasRequestBody;
   final Uint8List? replayableBodyBytes;
 }
 

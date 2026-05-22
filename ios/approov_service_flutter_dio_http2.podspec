@@ -5,7 +5,7 @@ Pod::Spec.new do |s|
     s.description      = <<-DESC
   A Flutter plugin using mobile API protection provided by the Approov SDK. If the provided Approov SDK is configured to protect an API, then the plugin will automatically set up pinning and add relevant headers for any request to the API.
                          DESC
-    s.homepage         = 'https://github.com/approov/approov_service_flutter_dio_http2'
+    s.homepage         = 'https://github.com/approov/approov-service-flutter-dio-http2'
     s.license          = { :type => 'MIT', :file => '../LICENSE' }
     s.author           = { 'Approov Ltd' => 'support@approov.io' }
     s.source           = { :http => 'https://github.com/approov/approov-service-flutter-dio-http2' }

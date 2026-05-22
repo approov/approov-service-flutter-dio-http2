@@ -103,6 +103,40 @@ void main() {
     expect(http2.bodies[1], isNull);
   });
 
+  test('307 redirect preserves bodyless non-GET request', () async {
+    final core = _FakeCore();
+    final http2 = _RecordingAdapter([
+      ResponseBody.fromString(
+        '',
+        307,
+        headers: {
+          'location': ['https://api.example.com/result'],
+        },
+      ),
+      ResponseBody.fromString('done', 200),
+    ]);
+    final adapter = ApproovDioHttp2Adapter(
+      core: core,
+      http2Adapter: http2,
+    );
+
+    final response = await adapter.fetch(
+      _options('PUT', 'https://api.example.com/create', maxRedirects: 2),
+      null,
+      null,
+    );
+
+    expect(response.statusCode, 200);
+    expect(http2.requests[0].method, 'PUT');
+    expect(http2.requests[1].method, 'PUT');
+    expect(http2.bodies[0], isNull);
+    expect(http2.bodies[1], isNull);
+    expect(core.requests.map((request) => request.uri.toString()), [
+      'https://api.example.com/create',
+      'https://api.example.com/result',
+    ]);
+  });
+
   test('protected HTTP/1 fallback uses already prepared request', () async {
     final core = _FakeCore();
     final http2 = _ThrowingH2Adapter();
