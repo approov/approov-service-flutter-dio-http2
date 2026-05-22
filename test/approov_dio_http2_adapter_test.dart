@@ -173,6 +173,41 @@ void main() {
     ]);
   });
 
+  test('body buffer limit does not wait for the rest of an oversized stream',
+      () async {
+    final core = _FakeCore();
+    final http2 = _RecordingAdapter([
+      ResponseBody.fromString('ok', 200),
+    ]);
+    final adapter = ApproovDioHttp2Adapter(
+      core: core,
+      http2Adapter: http2,
+      maxBodyBytesForSigning: 2,
+    );
+    final controller = StreamController<Uint8List>();
+
+    final fetch = adapter.fetch(
+      _options('POST', 'https://api.example.com/upload'),
+      controller.stream,
+      null,
+    );
+    controller.add(Uint8List.fromList([1, 2, 3]));
+
+    final response = await fetch.timeout(const Duration(seconds: 1));
+    expect(response.statusCode, 200);
+    expect(core.requests.single.bodyBytes, isNull);
+    expect(core.requests.single.bodyIsStreaming, isTrue);
+
+    final body = http2.bodies.single!.toList();
+    controller.add(Uint8List.fromList([4]));
+    final closed = controller.close();
+    expect(await body, [
+      Uint8List.fromList([1, 2, 3]),
+      Uint8List.fromList([4]),
+    ]);
+    await closed;
+  });
+
   test('skip streaming body digest policy preserves original stream', () async {
     final core = _FakeCore();
     final http2 = _RecordingAdapter([

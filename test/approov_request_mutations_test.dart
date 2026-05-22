@@ -70,4 +70,14 @@ void main() {
     expect(parsed.proceedOnNetworkFail, isTrue);
     expect(copied.useApproovStatusIfNoToken, isTrue);
   });
+
+  test('token fetch result parses native not initialized status', () {
+    final parsed = ApproovTokenFetchResult.fromTokenFetchResultMap(
+      <String, dynamic>{
+        'TokenFetchStatus': 'NOT_INITIALIZED',
+      },
+    );
+
+    expect(parsed.tokenFetchStatus, ApproovTokenFetchStatus.NOT_INITIALIZED);
+  });
 }

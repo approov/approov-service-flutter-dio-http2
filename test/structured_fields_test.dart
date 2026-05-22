@@ -20,23 +20,36 @@ void main() {
     test('integer beyond boundary throws', () {
       const tooLarge = 1000000000000000;
       const tooSmall = -1000000000000000;
-      expect(() => SfBareItem.integer(tooLarge), throwsA(isA<SfFormatException>()));
-      expect(() => SfBareItem.integer(tooSmall), throwsA(isA<SfFormatException>()));
+      expect(() => SfBareItem.integer(tooLarge),
+          throwsA(isA<SfFormatException>()));
+      expect(() => SfBareItem.integer(tooSmall),
+          throwsA(isA<SfFormatException>()));
     });
 
     test('decimal encodes canonical representation', () {
       expect(SfBareItem.decimal(1.25).serialize(), '1.25');
-      expect(SfBareItem.decimal(SfDecimal.parse('-12.340')).serialize(), '-12.34');
+      expect(
+          SfBareItem.decimal(SfDecimal.parse('-12.340')).serialize(), '-12.34');
     });
 
-    // Commented out as we do not want to throw an exception in this case currently. This renders the test invalid.
-    // test('decimal enforces precision limits', () {
-    //   expect(SfBareItem.decimal(123456789012.123).serialize(), '123456789012.123');
-    //   expect(() => SfBareItem.decimal(1.2345), throwsA(isA<SfFormatException>()));
-    // });
+    test(
+      'decimal enforces precision limits',
+      () {
+        expect(
+          SfBareItem.decimal(123456789012.123).serialize(),
+          '123456789012.123',
+        );
+        expect(
+          () => SfBareItem.decimal(1.2345),
+          throwsA(isA<SfFormatException>()),
+        );
+      },
+      skip: 'fromNum currently rounds to RFC precision instead of throwing.',
+    );
 
     test('string escapes quotes and backslashes', () {
-      expect(SfBareItem.string('say "hi" \\ wave').serialize(), '"say \\"hi\\" \\\\ wave"');
+      expect(SfBareItem.string('say "hi" \\ wave').serialize(),
+          '"say \\"hi\\" \\\\ wave"');
     });
 
     test('token enforces allowed syntax', () {
@@ -55,7 +68,8 @@ void main() {
     });
 
     test('date serializes with @ prefix', () {
-      expect(SfBareItem.date(SfDate.fromSeconds(1659578233)).serialize(), '@1659578233');
+      expect(SfBareItem.date(SfDate.fromSeconds(1659578233)).serialize(),
+          '@1659578233');
     });
 
     test('display string percent encodes non-ascii', () {
@@ -71,7 +85,8 @@ void main() {
     test('long string and token serialize without truncation', () {
       final longString = 'x' * 2048;
       final longToken = 'a' * 1024;
-      expect(SfBareItem.string(longString).serialize().length, longString.length + 2);
+      expect(SfBareItem.string(longString).serialize().length,
+          longString.length + 2);
       expect(SfBareItem.token(SfToken(longToken)).serialize(), longToken);
     });
 
@@ -132,16 +147,19 @@ void main() {
 
   group('Validation', () {
     test('rejects invalid keys in parameters', () {
-      expect(() => SfParameters({'Invalid': 'x'}), throwsA(isA<SfFormatException>()));
+      expect(() => SfParameters({'Invalid': 'x'}),
+          throwsA(isA<SfFormatException>()));
     });
 
     test('rejects strings with control characters', () {
-      expect(() => SfBareItem.string('hi\n'), throwsA(isA<SfFormatException>()));
+      expect(
+          () => SfBareItem.string('hi\n'), throwsA(isA<SfFormatException>()));
     });
 
     test('rejects display strings with unpaired surrogate', () {
       final highSurrogate = String.fromCharCode(0xD800);
-      expect(() => SfDisplayString(highSurrogate), throwsA(isA<SfFormatException>()));
+      expect(() => SfDisplayString(highSurrogate),
+          throwsA(isA<SfFormatException>()));
     });
   });
 }

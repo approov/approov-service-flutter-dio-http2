@@ -59,19 +59,32 @@ class ApproovDioRequestMapper {
         throw DioException(
           requestOptions: options,
           type: DioExceptionType.unknown,
-          message:
-              'Streaming request bodies are not allowed by the configured '
+          message: 'Streaming request bodies are not allowed by the configured '
               'Approov body signing policy.',
         );
       case ApproovBodySigningPolicy.bufferUpToLimit:
         final chunks = <Uint8List>[];
         var total = 0;
-        var overLimit = false;
-        await for (final chunk in requestStream) {
+        final iterator = StreamIterator<Uint8List>(requestStream);
+        while (await iterator.moveNext()) {
+          final chunk = iterator.current;
           chunks.add(chunk);
           total += chunk.length;
           if (total > maxBodyBytesForSigning) {
-            overLimit = true;
+            return ApproovMappedDioRequest(
+              request: ApproovTransportRequest(
+                method: options.method,
+                uri: options.uri,
+                headers: headers,
+                bodyBytes: null,
+                bodyIsStreaming: true,
+              ),
+              requestStream: _streamFromBufferedPrefixAndIterator(
+                chunks,
+                iterator,
+              ),
+              replayableBodyBytes: null,
+            );
           }
         }
         final bodyBytes = Uint8List(total);
@@ -85,12 +98,28 @@ class ApproovDioRequestMapper {
             method: options.method,
             uri: options.uri,
             headers: headers,
-            bodyBytes: overLimit ? null : bodyBytes,
-            bodyIsStreaming: overLimit,
+            bodyBytes: bodyBytes,
+            bodyIsStreaming: false,
           ),
           requestStream: Stream<Uint8List>.fromIterable(chunks),
           replayableBodyBytes: bodyBytes,
         );
+    }
+  }
+
+  static Stream<Uint8List> _streamFromBufferedPrefixAndIterator(
+    List<Uint8List> prefix,
+    StreamIterator<Uint8List> iterator,
+  ) async* {
+    try {
+      for (final chunk in prefix) {
+        yield chunk;
+      }
+      while (await iterator.moveNext()) {
+        yield iterator.current;
+      }
+    } finally {
+      await iterator.cancel();
     }
   }
 
