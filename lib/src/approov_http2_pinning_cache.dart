@@ -8,6 +8,7 @@ class ApproovHttp2PinningCache {
 
   final ApproovTransportCore _core;
   final _cache = <String, ApproovPinningConfig>{};
+  final _activeConfig = <String, ApproovPinningConfig>{};
   int _seenConfigEpoch = -1;
 
   Future<ApproovPinningConfig> prepare(
@@ -16,18 +17,22 @@ class ApproovHttp2PinningCache {
   }) async {
     _clearIfEpochChanged();
     if (!shouldApplyPinning) {
-      return ApproovPinningConfig.bypassed(
+      final bypassed = ApproovPinningConfig.bypassed(
         configEpoch: _core.currentConfigEpoch,
       );
+      _activeConfig[_originKey(uri)] = bypassed;
+      return bypassed;
     }
 
-    final key = _key(uri, shouldApplyPinning: true);
+    final key = _key(uri, shouldApplyPinning: shouldApplyPinning);
     final cached = _cache[key];
     if (cached != null && cached.configEpoch == _core.currentConfigEpoch) {
+      _activeConfig[_originKey(uri)] = cached;
       return cached;
     }
 
     final prepared = await _core.preparePinningForUri(uri);
+    _activeConfig[_originKey(uri)] = prepared;
     if (!prepared.forceNoConnection) {
       _cache[key] = prepared;
     }
@@ -36,15 +41,17 @@ class ApproovHttp2PinningCache {
 
   ApproovPinningConfig? lookup(Uri uri) {
     _clearIfEpochChanged();
-    return _cache[_key(uri, shouldApplyPinning: true)];
+    return _activeConfig[_originKey(uri)];
   }
 
   void invalidateHost(String host) {
     _core.invalidatePinningForHost(host);
     _cache.removeWhere((key, _) => key.contains('://$host:'));
+    _activeConfig.removeWhere((key, _) => key.contains('://$host:'));
   }
 
-  bool handleBadCertificate(X509Certificate certificate, String host, int port) {
+  bool handleBadCertificate(
+      X509Certificate certificate, String host, int port) {
     final callback = lookup(Uri(scheme: 'https', host: host, port: port))
         ?.badCertificateCallback;
     invalidateHost(host);
@@ -56,6 +63,7 @@ class ApproovHttp2PinningCache {
 
   void clear() {
     _cache.clear();
+    _activeConfig.clear();
     _seenConfigEpoch = _core.currentConfigEpoch;
   }
 
@@ -63,13 +71,18 @@ class ApproovHttp2PinningCache {
     final epoch = _core.currentConfigEpoch;
     if (_seenConfigEpoch != epoch) {
       _cache.clear();
+      _activeConfig.clear();
       _seenConfigEpoch = epoch;
     }
   }
 
   String _key(Uri uri, {required bool shouldApplyPinning}) {
-    final port = uri.hasPort ? uri.port : (uri.scheme == 'https' ? 443 : 80);
-    return '${uri.scheme}://${uri.host}:$port|p:${shouldApplyPinning ? 1 : 0}'
+    return '${_originKey(uri)}|p:${shouldApplyPinning ? 1 : 0}'
         '|e:${_core.currentConfigEpoch}';
+  }
+
+  String _originKey(Uri uri) {
+    final port = uri.hasPort ? uri.port : (uri.scheme == 'https' ? 443 : 80);
+    return '${uri.scheme}://${uri.host}:$port';
   }
 }

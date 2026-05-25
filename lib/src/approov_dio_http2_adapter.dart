@@ -198,6 +198,10 @@ class ApproovDioHttp2Adapter implements HttpClientAdapter {
       method: prepared.method,
       path: prepared.uri.toString(),
       queryParameters: const {},
+      extra: {
+        ...options.extra,
+        approovShouldApplyPinningExtraKey: prepared.shouldApplyPinning,
+      },
       headers: headers,
       followRedirects: false,
     );

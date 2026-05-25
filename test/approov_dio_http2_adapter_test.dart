@@ -6,6 +6,8 @@ import 'package:dio/dio.dart';
 import 'package:dio_http2_adapter/dio_http2_adapter.dart';
 import 'package:flutter_test/flutter_test.dart';
 
+import 'package:approov_service_flutter_dio_http2/src/approov_http2_pinning_cache.dart';
+
 void main() {
   test('prepares request and lowercases HTTP/2 headers', () async {
     final core = _FakeCore(
@@ -157,6 +159,34 @@ void main() {
 
     expect(response.statusCode, 200);
     expect(core.requests, hasLength(1));
+    expect(http1.requests.single.uri.toString(), 'https://api.example.com/h2');
+  });
+
+  test('protected HTTP/1 fallback honors pinning bypass', () async {
+    final core = _FakeCore(
+      prepare: (request) => ApproovPreparedRequest.fromRequest(
+        request,
+        shouldApplyPinning: false,
+      ),
+      forceNoConnection: true,
+    );
+    final http1 = _RecordingAdapter([
+      ResponseBody.fromString('fallback', 200),
+    ]);
+    final adapter = ApproovDioHttp2Adapter(
+      core: core,
+      http2Adapter: _ThrowingH2Adapter(),
+      http1FallbackAdapter: http1,
+    );
+
+    final response = await adapter.fetch(
+      _options('GET', 'https://api.example.com/h2'),
+      null,
+      null,
+    );
+
+    expect(response.statusCode, 200);
+    expect(core.pinningUris, isEmpty);
     expect(http1.requests.single.uri.toString(), 'https://api.example.com/h2');
   });
 
@@ -341,6 +371,26 @@ void main() {
 
     expect(core.pinningUris, isEmpty);
     expect(http2.requests, hasLength(1));
+  });
+
+  test('pinning cache lookup follows latest bypass decision', () async {
+    final core = _FakeCore();
+    final cache = ApproovHttp2PinningCache(core);
+    final uri = Uri.parse('https://api.example.com/resource');
+
+    final pinned = await cache.prepare(uri, shouldApplyPinning: true);
+    expect(pinned.pinningBypassed, isFalse);
+    expect(cache.lookup(uri), same(pinned));
+
+    final bypassed = await cache.prepare(uri, shouldApplyPinning: false);
+    expect(bypassed.pinningBypassed, isTrue);
+    expect(cache.lookup(uri), same(bypassed));
+    expect(core.pinningUris, [uri]);
+
+    final repinned = await cache.prepare(uri, shouldApplyPinning: true);
+    expect(repinned, same(pinned));
+    expect(cache.lookup(uri), same(pinned));
+    expect(core.pinningUris, [uri]);
   });
 
   test('pinning config is cached until config epoch changes', () async {

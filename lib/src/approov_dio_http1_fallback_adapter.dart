@@ -8,6 +8,9 @@ import 'package:dio/io.dart';
 import 'approov_http2_pinning_cache.dart';
 import 'approov_transport_core.dart';
 
+const approovShouldApplyPinningExtraKey =
+    'approov_service_flutter_dio_http2.shouldApplyPinning';
+
 class ApproovDioHttp1FallbackAdapter implements HttpClientAdapter {
   ApproovDioHttp1FallbackAdapter({
     required ApproovHttp2PinningCache pinningCache,
@@ -25,8 +28,18 @@ class ApproovDioHttp1FallbackAdapter implements HttpClientAdapter {
     Stream<Uint8List>? requestStream,
     Future<void>? cancelFuture,
   ) async {
-    final pinning = _pinningCache.lookup(options.uri) ??
-        await _pinningCache.prepare(options.uri, shouldApplyPinning: true);
+    final shouldApplyPinning =
+        options.extra[approovShouldApplyPinningExtraKey] as bool? ?? true;
+    final pinning = shouldApplyPinning
+        ? _pinningCache.lookup(options.uri) ??
+            await _pinningCache.prepare(
+              options.uri,
+              shouldApplyPinning: shouldApplyPinning,
+            )
+        : await _pinningCache.prepare(
+            options.uri,
+            shouldApplyPinning: shouldApplyPinning,
+          );
     _throwIfNoConnection(options, pinning);
 
     final delegate = _delegate ?? _createPinnedAdapter(options.uri, pinning);
