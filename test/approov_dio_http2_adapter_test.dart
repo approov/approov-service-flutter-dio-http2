@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:io';
 import 'dart:typed_data';
 
 import 'package:approov_service_flutter_dio_http2/approov_service_flutter_dio_http2.dart';
@@ -428,6 +429,41 @@ void main() {
     ]);
   });
 
+  test('bad certificate invalidates cached pinning and rejects connection',
+      () async {
+    final callbackCalls = <String>[];
+    final core = _FakeCore(
+      pinning: (uri, epoch, forceNoConnection) => ApproovPinningConfig(
+        configEpoch: epoch,
+        forceNoConnection: forceNoConnection,
+        badCertificateCallback: (certificate, host, port) {
+          callbackCalls.add('$host:$port');
+          return true;
+        },
+      ),
+    );
+    final cache = ApproovHttp2PinningCache(core);
+    final uri = Uri.parse('https://api.example.com/resource');
+
+    final first = await cache.prepare(uri, shouldApplyPinning: true);
+    expect(cache.lookup(uri), same(first));
+
+    final approved = cache.handleBadCertificate(
+      _FakeCertificate(),
+      'api.example.com',
+      443,
+    );
+
+    expect(approved, isFalse);
+    expect(callbackCalls, ['api.example.com:443']);
+    expect(core.invalidatedHosts, ['api.example.com']);
+    expect(cache.lookup(uri), isNull);
+
+    final second = await cache.prepare(uri, shouldApplyPinning: true);
+    expect(second, isNot(same(first)));
+    expect(core.pinningUris, [uri, uri]);
+  });
+
   test('missing redirect location throws a Dio exception', () async {
     final adapter = ApproovDioHttp2Adapter(
       core: _FakeCore(),
@@ -534,11 +570,16 @@ RequestOptions _options(
 class _FakeCore extends ApproovTransportCore {
   _FakeCore({
     ApproovPreparedRequest Function(ApproovTransportRequest)? prepare,
+    ApproovPinningConfig Function(Uri uri, int epoch, bool forceNoConnection)?
+        pinning,
     bool forceNoConnection = false,
   })  : _prepare = prepare,
+        _pinning = pinning,
         _forceNoConnection = forceNoConnection;
 
   final ApproovPreparedRequest Function(ApproovTransportRequest)? _prepare;
+  final ApproovPinningConfig Function(
+      Uri uri, int epoch, bool forceNoConnection)? _pinning;
   final bool _forceNoConnection;
   final requests = <ApproovTransportRequest>[];
   final pinningUris = <Uri>[];
@@ -555,6 +596,10 @@ class _FakeCore extends ApproovTransportCore {
   @override
   Future<ApproovPinningConfig> preparePinningForUri(Uri uri) async {
     pinningUris.add(uri);
+    final pinning = _pinning;
+    if (pinning != null) {
+      return pinning(uri, currentConfigEpoch, _forceNoConnection);
+    }
     return ApproovPinningConfig(
       configEpoch: currentConfigEpoch,
       forceNoConnection: _forceNoConnection,
@@ -619,4 +664,33 @@ class _ThrowingH2Adapter implements HttpClientAdapter {
 
   @override
   void close({bool force = false}) {}
+}
+
+class _FakeCertificate implements X509Certificate {
+  @override
+  Uint8List get der => Uint8List(0);
+
+  @override
+  DateTime get endValidity => notAfter;
+
+  @override
+  String get issuer => 'CN=Test Issuer';
+
+  @override
+  DateTime get notAfter => DateTime.utc(2030);
+
+  @override
+  DateTime get notBefore => DateTime.utc(2020);
+
+  @override
+  String get pem => '';
+
+  @override
+  Uint8List get sha1 => Uint8List(20);
+
+  @override
+  DateTime get startValidity => notBefore;
+
+  @override
+  String get subject => 'CN=api.example.com';
 }
