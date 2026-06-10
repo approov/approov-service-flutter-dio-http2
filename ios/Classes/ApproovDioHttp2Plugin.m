@@ -420,36 +420,45 @@ static const NSTimeInterval FETCH_CERTIFICATES_TIMEOUT = 3;
     if ([@"initialize" isEqualToString:call.method]) {
         // get the initialization arguments
         NSError* error = nil;
-        NSString *initialConfig = call.arguments[@"initialConfig"];
+        NSString *initialConfig = nil;
+        if (call.arguments[@"initialConfig"] != [NSNull null]) {
+            initialConfig = call.arguments[@"initialConfig"];
+        }
         NSString *commentString = nil;
-        if (call.arguments[@"comment"] != [NSNull null])
+        if (call.arguments[@"comment"] != [NSNull null]) {
             commentString = call.arguments[@"comment"];
-        else
-            commentString = @"";
+        }
+
+        // 1. Bypass mode guard: If initialConfig is empty or nil, bypass native initialization
+        if (initialConfig == nil || [initialConfig length] == 0) {
+            _initializedConfig = initialConfig;
+            _initializedComment = commentString;
+            result(nil);
+            return;
+        }
 
         // determine if the initialization is needed (indicated by a change in either the initial config string or the comment) -
         // this is necessary because hot restarts or the creation of new isolates means that the Dart level may not have determined
         // that the SDK is already initialized whereas this native layer holds its state
-        if ((_initializedConfig == nil) || ![_initializedConfig isEqualToString:initialConfig] || ![_initializedComment isEqualToString:commentString]) {
+        BOOL isConfigChanged = (_initializedConfig == nil) || ![_initializedConfig isEqualToString:initialConfig];
+        BOOL isCommentChanged = NO;
+        if (_initializedComment == nil) {
+            isCommentChanged = (commentString != nil);
+        } else {
+            isCommentChanged = (commentString == nil) || ![_initializedComment isEqualToString:commentString];
+        }
+
+        if (isConfigChanged || isCommentChanged) {
             // this is a new config or a reinitialization
             NSString *updateConfig = nil;
             if (call.arguments[@"updateConfig"] != [NSNull null])
                 updateConfig = call.arguments[@"updateConfig"];
             [Approov initialize:initialConfig updateConfig:updateConfig comment:commentString error:&error];
             if (error != nil) {
-                // check if the error message contains "Approov SDK already initialized"
-                if ([error.localizedDescription rangeOfString:@"Approov SDK already initialized" options:NSCaseInsensitiveSearch].location != NSNotFound) {
-                    // log and ignore the error if the SDK is already initialized - this can happen if an app is using multiple
-                    // different isolates and the initialization was made by a different quickstart (note we don't currently check
-                    // for the compatibility of the SDK parameters but a future version of the SDK will do this to avoid needing to
-                    // catch this at all)
-                    NSLog(@"ApproovService: Ignoring initialization error in Approov SDK: %@", error.localizedDescription);
-                } else {
-                    result([FlutterError errorWithCode:[NSString stringWithFormat:@"%ld", (long)error.code]
-                                            message:error.domain
-                                            details:error.localizedDescription]);
-                    return;
-                }
+                result([FlutterError errorWithCode:[NSString stringWithFormat:@"%ld", (long)error.code]
+                                        message:error.domain
+                                        details:error.localizedDescription]);
+                return;
             }
             _initializedConfig = initialConfig;
             _initializedComment = commentString;

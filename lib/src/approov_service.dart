@@ -139,6 +139,9 @@ class ApproovService {
   // indicates whether the Approov SDK has been initialized
   static bool _isInitialized = false;
 
+  // indicates whether the Approov SDK is active and protecting traffic
+  static bool _isApproovEnabled = false;
+
   // initial configuration string provided
   static String? _initialConfig = null;
 
@@ -419,9 +422,21 @@ class ApproovService {
   static Future<void> initialize(String config, [String? comment]) async {
     if (_futureInitialization != null) {
       // ensure we wait in case initialize has been called previously
-      await _futureInitialization;
+      try {
+        await _futureInitialization;
+      } catch (_) {
+        // If the previous initialization failed, we clean it up so a new initialization can be attempted.
+        _futureInitialization = null;
+      }
     }
     _futureInitialization = _initializeAsync(config, comment);
+    try {
+      await _futureInitialization;
+    } catch (err) {
+      // If this initialization failed, we clear the future so the next initialize call can retry.
+      _futureInitialization = null;
+      rethrow;
+    }
   }
 
   /// Internal method to ensure that the Approov SDK has been initialized before any other methods are called.
@@ -446,19 +461,95 @@ class ApproovService {
     await _initMutex.protect(() async {
       bool isRootIsolate = (RootIsolateToken.instance != null);
       String isolate = isRootIsolate ? "root" : "background";
-      if (_isInitialized &&
-          ((comment == null) || !comment.startsWith("reinit"))) {
-        // this is a reinitialization attempt and we need to check if the config is the same
-        if (_initialConfig != config) {
-          throw ApproovException(
-              "Attempt to reinitialize the Approov SDK with a different configuration $config");
+
+      // 1. Handle empty configuration (bypass mode)
+      if (config.isEmpty) {
+        if (_isInitialized) {
+          // subsequent initialization with empty config is ignored if we are active
+          if (_isApproovEnabled) {
+            Log.d("$TAG: $isolate initialization ignoring attempt with empty config after valid config");
+            return;
+          }
+          Log.d("$TAG: $isolate initialization ignoring attempt with empty config (already in bypass mode)");
+          return;
         }
-        Log.d(
-            "$TAG: $isolate initialization ignoring attempt with the same config");
-      } else {
-        // perform the actual initialization
+
+        // first initialization with empty config -> bypass mode
         try {
-          // initialize the Approov SDK
+          Map<String, dynamic> arguments = <String, dynamic>{
+            "initialConfig": "",
+            "updateConfig": "auto",
+            "comment": comment,
+          };
+          await _invokeBgMethod('initialize', arguments);
+        } catch (err) {
+          throw ApproovException('$err');
+        }
+
+        _isInitialized = true;
+        _isApproovEnabled = false;
+        _initialConfig = config;
+        _isRootIsolate = isRootIsolate;
+        _serviceMutator = ApproovServiceMutator.DEFAULT; // Reset mutator
+        Log.d("$TAG: $isolate initialization complete in bypass mode");
+        return;
+      }
+
+      // 2. Handle non-empty configuration
+      if (_isInitialized) {
+        if (_isApproovEnabled) {
+          // Already initialized and enabled. If config is different, forward it to native SDK (which throws).
+          try {
+            Map<String, dynamic> arguments = <String, dynamic>{
+              "initialConfig": config,
+              "updateConfig": "auto",
+              "comment": comment,
+            };
+            await _invokeBgMethod('initialize', arguments);
+          } catch (err) {
+            throw ApproovException('$err');
+          }
+          _initialConfig = config;
+          _isRootIsolate = isRootIsolate;
+          _serviceMutator = ApproovServiceMutator.DEFAULT; // Reset mutator
+          Log.d("$TAG: $isolate re-initialization complete");
+        } else {
+          // Upgrade from bypass mode to protected mode
+          try {
+            Map<String, dynamic> arguments = <String, dynamic>{
+              "initialConfig": config,
+              "updateConfig": "auto",
+              "comment": comment,
+            };
+            await _invokeBgMethod('initialize', arguments);
+
+            arguments = <String, dynamic>{
+              "property": "approov-service-flutter-dio-http2",
+            };
+            await _invokeFgMethod('setUserProperty', arguments);
+
+            if (isRootIsolate) {
+              _fgChannel.setMethodCallHandler((call) async {
+                switch (call.method) {
+                  case "response":
+                    _handleResponse(call.arguments);
+                }
+                return null;
+              });
+            }
+          } catch (err) {
+            throw ApproovException('$err');
+          }
+
+          _isApproovEnabled = true;
+          _initialConfig = config;
+          _isRootIsolate = isRootIsolate;
+          _serviceMutator = ApproovServiceMutator.DEFAULT; // Reset mutator
+          Log.d("$TAG: $isolate upgrade initialization complete");
+        }
+      } else {
+        // First initialization with non-empty config
+        try {
           Map<String, dynamic> arguments = <String, dynamic>{
             "initialConfig": config,
             "updateConfig": "auto",
@@ -466,14 +557,11 @@ class ApproovService {
           };
           await _invokeBgMethod('initialize', arguments);
 
-          // set the user property to represent the framework being used
           arguments = <String, dynamic>{
             "property": "approov-service-flutter-dio-http2",
           };
           await _invokeFgMethod('setUserProperty', arguments);
 
-          // setup ready for callbacks from the platform layer if we are running
-          // in the root isolate (this is not possible in background isolates)
           if (isRootIsolate) {
             _fgChannel.setMethodCallHandler((call) async {
               switch (call.method) {
@@ -484,10 +572,11 @@ class ApproovService {
             });
           }
 
-          // initialization was successful
           _isInitialized = true;
+          _isApproovEnabled = true;
           _initialConfig = config;
           _isRootIsolate = isRootIsolate;
+          _serviceMutator = ApproovServiceMutator.DEFAULT; // Reset mutator
           Log.d("$TAG: $isolate initialization complete");
         } catch (err, stack) {
           Log.e("$TAG: $isolate initialization exception $err: $stack");
@@ -596,6 +685,9 @@ class ApproovService {
   static Future<void> setDevKey(String devKey) async {
     Log.d("$TAG: setDevKey");
     await _requireInitialized();
+    if (!_isApproovEnabled) {
+      throw ApproovException("setDevKey: Approov is not enabled");
+    }
     final Map<String, dynamic> arguments = <String, dynamic>{
       "devKey": devKey,
     };
@@ -629,6 +721,16 @@ class ApproovService {
   /// Gets the header used to carry the Approov TraceID, or null if disabled.
   static String? getApproovTraceIDHeader() {
     return _approovTraceIDHeader;
+  }
+
+  /// Returns whether the Approov service has been initialized.
+  static bool isInitialized() {
+    return _isInitialized;
+  }
+
+  /// Returns whether Approov protection is enabled.
+  static bool isApproovEnabled() {
+    return _isApproovEnabled;
   }
 
   /// Enables automatic message signing for outgoing requests. The Approov SDK provides the signing key after a
@@ -825,6 +927,9 @@ class ApproovService {
     // try and fetch a non-existent secure string in order to check for a rejection
     // setup a Completer for the transaction ID we are going to use
     await _requireInitialized();
+    if (!_isApproovEnabled) {
+      throw ApproovException("precheck: Approov is not enabled");
+    }
     Completer<dynamic> completer = new Completer<dynamic>();
     String transactionID = ApproovService.transactionID.toString();
     ApproovService.transactionID++;
@@ -883,6 +988,9 @@ class ApproovService {
   /// @return String representation of the device ID
   static Future<String> getDeviceID() async {
     await _requireInitialized();
+    if (!_isApproovEnabled) {
+      throw ApproovException("getDeviceID: Approov is not enabled");
+    }
     try {
       String deviceID = await _invokeFgMethod('getDeviceID');
       Log.d("$TAG: getDeviceID: $deviceID");
@@ -902,6 +1010,9 @@ class ApproovService {
     Log.i("$TAG: getLastARC invoked");
     try {
       await _requireInitialized();
+      if (!_isApproovEnabled) {
+        return "";
+      }
       final pins = await getPins("public-key-sha256");
       String? hostname;
       for (final key in pins.keys) {
@@ -979,6 +1090,9 @@ class ApproovService {
   static Future<void> setDataHashInToken(String data) async {
     Log.d("$TAG: setDataHashInToken");
     await _requireInitialized();
+    if (!_isApproovEnabled) {
+      throw ApproovException("setDataHashInToken: Approov is not enabled");
+    }
     final Map<String, dynamic> arguments = <String, dynamic>{
       "data": data,
     };
@@ -1009,6 +1123,10 @@ class ApproovService {
   /// @return results of fetching a token
   /// @throws ApproovException if there was a problem
   static Future<String> fetchToken(String url) async {
+    await _requireInitialized();
+    if (!_isApproovEnabled) {
+      throw ApproovException("fetchToken: Approov is not enabled");
+    }
     // fetch the Approov token
     ApproovTokenFetchResult fetchResult = await _fetchApproovToken(url);
     String isolate = _isRootIsolate ? "root" : "background";
@@ -1032,6 +1150,9 @@ class ApproovService {
   static Future<String> getMessageSignature(String message) async {
     Log.d("$TAG: getMessageSignature");
     await _requireInitialized();
+    if (!_isApproovEnabled) {
+      throw ApproovException("getMessageSignature: Approov is not enabled");
+    }
     final Map<String, dynamic> arguments = <String, dynamic>{
       "message": message,
     };
@@ -1050,6 +1171,9 @@ class ApproovService {
   static Future<String> getAccountMessageSignature(String message) async {
     Log.d("$TAG: getAccountMessageSignature");
     await _requireInitialized();
+    if (!_isApproovEnabled) {
+      throw ApproovException("getAccountMessageSignature: Approov is not enabled");
+    }
     final Map<String, dynamic> arguments = <String, dynamic>{
       "message": message,
     };
@@ -1060,6 +1184,16 @@ class ApproovService {
     } catch (err) {
       throw ApproovException('$err');
     }
+  }
+
+  /// Gets the install message signature.
+  static Future<String> getInstallMessageSignature(String message) async {
+    Log.d("$TAG: getInstallMessageSignature");
+    await _requireInitialized();
+    if (!_isApproovEnabled) {
+      throw ApproovException("getInstallMessageSignature: Approov is not enabled");
+    }
+    return await _getInstallMessageSignature(message);
   }
 
   /// Fetches a secure string with the given key. If newDef is not null then a
@@ -1079,6 +1213,9 @@ class ApproovService {
   static Future<String?> fetchSecureString(String key, String? newDef) async {
     // ensure the SDK is initialized
     await _requireInitialized();
+    if (!_isApproovEnabled) {
+      throw ApproovException("fetchSecureString: Approov is not enabled");
+    }
 
     // determine the type of operation as the values themselves cannot be logged
     String type = "lookup";
@@ -1150,6 +1287,9 @@ class ApproovService {
   static Future<String> fetchCustomJWT(String payload) async {
     // wait on any pending initialization
     await _requireInitialized();
+    if (!_isApproovEnabled) {
+      throw ApproovException("fetchCustomJWT: Approov is not enabled");
+    }
 
     // start the custom JWT creation in the platform layer
     // setup a Completer for the transaction ID we are going to use
@@ -1403,6 +1543,14 @@ class ApproovService {
   static Future<_ApproovRequestPreparation> _prepareRequestForApproov(
       String method, Uri uri) async {
     await _requireInitialized();
+    if (!_isApproovEnabled) {
+      return _ApproovRequestPreparation(
+        uri: uri,
+        shouldProcessApproov: false,
+        shouldApplyPinning: false,
+        requestMutations: ApproovRequestMutations(),
+      );
+    }
     final snapshot = _requestSnapshotFromUri(method, uri, const {});
     final shouldProcessApproov = await _invokeMutator(
         (mutator) => mutator.handleInterceptorShouldProcessRequest(snapshot));
@@ -1454,7 +1602,7 @@ class ApproovService {
     String? bindingHeader = _bindingHeader;
     if (bindingHeader != null) {
       String? headerValue = request.headers.value(bindingHeader);
-      if (headerValue != null) setDataHashInToken(headerValue);
+      if (headerValue != null) await setDataHashInToken(headerValue);
     }
 
     // request an Approov token for the full request URL
@@ -2140,6 +2288,21 @@ class ApproovService {
       configEpoch: _configEpoch,
       securityContext: securityContext,
     );
+  }
+
+  @visibleForTesting
+  static void resetForTesting() {
+    _isInitialized = false;
+    _isApproovEnabled = false;
+    _initialConfig = null;
+    _futureInitialization = null;
+    _serviceMutator = ApproovServiceMutator.DEFAULT;
+    _proceedOnNetworkFail = false;
+    _useApproovStatusIfNoToken = false;
+    _bindingHeader = null;
+    _substitutionHeaders = {};
+    _substitutionQueryParams = {};
+    _exclusionURLRegexs = {};
   }
 }
 

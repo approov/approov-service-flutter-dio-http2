@@ -272,23 +272,25 @@ public class ApproovDioHttp2Plugin implements FlutterPlugin, MethodCallHandler {
       // get the initialization arguments
       String initialConfig = call.argument("initialConfig");
       String commentString = call.argument("comment");
-      if (commentString == null) {
-        commentString = "";
+
+      // 1. Bypass mode guard: If initialConfig is empty or null, bypass native initialization
+      if (initialConfig == null || initialConfig.isEmpty()) {
+        initializedConfig = initialConfig;
+        initializedComment = commentString;
+        result.success(null);
+        return;
       }
 
       // determine if the initialization is needed (indicated by a change in either the initial config string or the comment) -
       // this is necessary because hot restarts or the creation of new isolates means that the Dart level may not have determined
       // that the SDK is already initialized whereas this native layer holds its state
-      if ((initializedConfig == null) || !initializedConfig.equals(initialConfig) || !initializedComment.equals(commentString)) {
+      boolean isConfigChanged = (initializedConfig == null) || !initializedConfig.equals(initialConfig);
+      boolean isCommentChanged = (initializedComment == null) ? (commentString != null) : !initializedComment.equals(commentString);
+
+      if (isConfigChanged || isCommentChanged) {
         // this is a new config or a reinitialization
         try {
-          Approov.initialize(appContext, initialConfig, call.argument("updateConfig"), commentString);
-        } catch (IllegalStateException e) {
-          // log and ignore the error if the SDK is already initialized - this can happen if an app is using multiple
-          // different isolates and the initialization was made by a different quickstart (note we don't currently check
-          // for the compatibility of the SDK parameters but a future version of the SDK will do this to avoid needing to
-          // catch this at all)
-          Log.w("ApproovService", "Ignoring initialization error in Approov SDK: " + e.getLocalizedMessage());
+          Approov.initialize(appContext, initialConfig, (String) call.argument("updateConfig"), commentString);
         } catch(Exception e) {
             result.error("Approov.initialize", e.getLocalizedMessage(), null);
             return;
