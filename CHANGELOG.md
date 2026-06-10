@@ -1,4 +1,4 @@
-## 0.1.0
+## 3.5.0
 
 - Initial package structure.
 - Added `ApproovDioHttp2Adapter`.
