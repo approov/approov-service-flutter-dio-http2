@@ -179,6 +179,9 @@ class ApproovService {
   static ApproovMessageSigning? _messageSigning;
   static bool _installMessageSigningAvailable = true;
 
+  // true once the deprecation warning of getMessageSignature has been logged
+  static bool _messageSignatureDeprecationLogged = false;
+
   // cached host certificates obtaining from probing the relevant host domains
   static Map<String, List<Uint8List>?> _hostCertificates =
       Map<String, List<Uint8List>?>();
@@ -681,37 +684,114 @@ class ApproovService {
     }
   }
 
-  /// Sets the header that the Approov token is added on, as well as an optional
-  /// prefix String (such as "Bearer "). By default the token is provided on
-  /// "Approov-Token" with no prefix.
+  /// Sets the header that the Approov token is added on, as well as an optional prefix String (such as
+  /// "Bearer "). By default the token is provided on "Approov-Token" with no prefix. Note that if no token
+  /// could be obtained and the service mutator lets the request proceed, then the header is sent with an empty
+  /// token after the prefix, or with the token fetch status if setUseApproovStatusIfNoToken is enabled.
   ///
   /// @param header is the header to place the Approov token on
-  /// @param prefix is any prefix String for the Approov token header
-  static void setApproovHeader(String header, String prefix) {
-    Log.d("$TAG: setApproovHeader $header $prefix");
+  /// @param prefix is any prefix String for the Approov token header, or null for none
+  static void setTokenHeader(String header, String? prefix) {
+    Log.d("$TAG: setTokenHeader $header, $prefix");
     _approovTokenHeader = header;
-    _approovTokenPrefix = prefix;
+    _approovTokenPrefix = prefix ?? APPROOV_TOKEN_PREFIX;
   }
 
-  /// Sets the header that receives any Approov TraceID value provided by the SDK. Passing null disables adding the header.
+  /// Gets the header that is used to add the Approov token.
   ///
-  /// @param header is the header to carry the Approov TraceID, or null to disable
-  static void setApproovTraceIDHeader(String? header) {
-    Log.d("$TAG: setApproovTraceIDHeader $header");
+  /// @return the header used for the Approov token
+  static String getTokenHeader() {
+    return _approovTokenHeader;
+  }
+
+  /// Gets the prefix that is added before the Approov token in the header.
+  ///
+  /// @return the prefix added before the Approov token
+  static String getTokenPrefix() {
+    return _approovTokenPrefix;
+  }
+
+  /// Sets the header that any Approov TraceID value provided by the SDK is added on. By default the TraceID is
+  /// provided on "Approov-TraceID" if one is available.
+  ///
+  /// @param header is the header to carry the Approov TraceID, or null to disable the header
+  static void setTraceIDHeader(String? header) {
+    Log.d("$TAG: setTraceIDHeader $header");
     _approovTraceIDHeader = header;
   }
 
-  /// Gets the header used to carry the Approov TraceID, or null if disabled.
-  static String? getApproovTraceIDHeader() {
+  /// Gets the header that is used to add the Approov TraceID.
+  ///
+  /// @return the header used for the Approov TraceID, or null if disabled
+  static String? getTraceIDHeader() {
     return _approovTraceIDHeader;
   }
 
-  /// Returns whether the Approov service has been initialized.
+  /// Sets the header that the Approov token is added on, as well as an optional prefix String.
+  ///
+  /// @param header is the header to place the Approov token on
+  /// @param prefix is any prefix String for the Approov token header
+  @Deprecated('Use setTokenHeader')
+  static void setApproovHeader(String header, String prefix) {
+    setTokenHeader(header, prefix);
+  }
+
+  /// Sets the header that receives any Approov TraceID value provided by the SDK.
+  ///
+  /// @param header is the header to carry the Approov TraceID, or null to disable
+  @Deprecated('Use setTraceIDHeader')
+  static void setApproovTraceIDHeader(String? header) {
+    setTraceIDHeader(header);
+  }
+
+  /// Gets the header used to carry the Approov TraceID, or null if disabled.
+  ///
+  /// @return the header used for the Approov TraceID, or null if disabled
+  @Deprecated('Use getTraceIDHeader')
+  static String? getApproovTraceIDHeader() {
+    return getTraceIDHeader();
+  }
+
+  /// Gets the header that is used to add the Approov token.
+  ///
+  /// @return the header used for the Approov token
+  @Deprecated('Use getTokenHeader')
+  static String getApproovTokenHeader() {
+    return getTokenHeader();
+  }
+
+  /// Gets the prefix that is added before the Approov token in the header.
+  ///
+  /// @return the prefix added before the Approov token
+  @Deprecated('Use getTokenPrefix')
+  static String getApproovTokenPrefix() {
+    return getTokenPrefix();
+  }
+
+  /// Determines if the ApproovService is enabled, which is true once any initialize has succeeded, including bypass
+  /// mode with an empty config. Before that, requests are sent without Approov processing.
+  ///
+  /// @return true if the service has been enabled by a successful initialize, false otherwise
+  static bool isApproovServiceEnabled() {
+    return _isInitialized;
+  }
+
+  /// Determines if Approov protection is enabled, which is true once the Approov SDK has been initialized by a
+  /// successful initialize with a non-empty config. It is false before initialization and in bypass mode, where
+  /// requests are sent without Approov processing.
+  ///
+  /// @return true if the Approov SDK is initialized and requests are protected, false otherwise
+  static bool isApproovProtectionEnabled() {
+    return _isApproovEnabled;
+  }
+
+  /// Returns whether the Approov service has been initialized, bypass mode included. This is the same as
+  /// isApproovServiceEnabled().
   static bool isInitialized() {
     return _isInitialized;
   }
 
-  /// Returns whether Approov protection is enabled.
+  /// Returns whether Approov protection is enabled. This is the same as isApproovProtectionEnabled().
   static bool isApproovEnabled() {
     return _isApproovEnabled;
   }
@@ -1090,10 +1170,17 @@ class ApproovService {
   /// signature will be incorrect. An Approov token should always be included in the message
   /// being signed and sent alongside this signature to prevent replay attacks.
   ///
-  /// @param the message for which to et the signature
-  /// @return base64 encoded signature of the message, or null if no signing key is available
+  /// Deprecated: use getAccountMessageSignature instead. The first call logs a deprecation warning.
+  ///
+  /// @param message is the message for which to get the signature
+  /// @return base64 encoded signature of the message
   /// @throws ApproovException if there was a problem
+  @Deprecated('Use getAccountMessageSignature')
   static Future<String> getMessageSignature(String message) async {
+    if (!_messageSignatureDeprecationLogged) {
+      _messageSignatureDeprecationLogged = true;
+      Log.w("$TAG: getMessageSignature is deprecated: use getAccountMessageSignature");
+    }
     Log.d("$TAG: getMessageSignature");
     await _requireInitialized();
     if (!_isApproovEnabled) {
@@ -1140,6 +1227,57 @@ class ApproovService {
       throw ApproovException("getInstallMessageSignature: Approov is not enabled");
     }
     return await _getInstallMessageSignature(message);
+  }
+
+  /// Sets an install attributes token to be sent to the server and associated with this particular app
+  /// installation for future Approov token fetches. The token must be signed, within its expiry time and bound to
+  /// the correct device ID for it to be accepted by the server. Calling this method ensures that the next call to
+  /// fetch an Approov token will not use a cached version, so that this information can be transmitted to the server.
+  ///
+  /// @param attrs is the signed JWT holding the new install attributes
+  /// @throws ApproovException if the attrs parameter is invalid, or if Approov protection is not enabled
+  static Future<void> setInstallAttributes(String attrs) async {
+    Log.d("$TAG: setInstallAttributes");
+    await _requireInitialized();
+    if (!_isApproovEnabled) {
+      throw ApproovException("setInstallAttributes: Approov is not enabled");
+    }
+    final Map<String, dynamic> arguments = <String, dynamic>{
+      "attrs": attrs,
+    };
+    try {
+      await _invokeFgMethod('setInstallAttrsInToken', arguments);
+    } catch (err) {
+      throw ApproovException('setInstallAttributes: $err');
+    }
+  }
+
+  /// Gets the current time in milliseconds since the epoch, adjusted to the Approov servers' clock. Before the
+  /// first attestation it is the device clock. Use it for timestamps of your own that your backend compares with
+  /// its clock. Before initialization, in bypass mode or if the server time is not available, it is the device
+  /// clock. This never throws.
+  ///
+  /// @return the current time in milliseconds since the epoch
+  static Future<int> getServerAdjustedCurrentTimeMS() async {
+    // the device clock is used without a native call unless Approov protection is enabled
+    final futureInitialization = _futureInitialization;
+    if (futureInitialization == null) return DateTime.now().millisecondsSinceEpoch;
+    try {
+      await futureInitialization;
+    } catch (_) {
+      return DateTime.now().millisecondsSinceEpoch;
+    }
+    if (!_isApproovEnabled) return DateTime.now().millisecondsSinceEpoch;
+
+    // any SDK failure or a time that is not positive falls back to the device clock
+    try {
+      final time = await _invokeFgMethod<dynamic>('getServerAdjustedCurrentTimeMS');
+      if ((time is int) && (time > 0)) return time;
+      Log.d("$TAG: getServerAdjustedCurrentTimeMS: no server time, using the device clock");
+    } catch (err) {
+      Log.w("$TAG: getServerAdjustedCurrentTimeMS: $err, using the device clock");
+    }
+    return DateTime.now().millisecondsSinceEpoch;
   }
 
   /// Fetches a secure string with the given key. If newDef is not null then a
