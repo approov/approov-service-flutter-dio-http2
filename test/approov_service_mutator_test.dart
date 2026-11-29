@@ -33,7 +33,7 @@ void main() {
     );
   });
 
-  test('default mutator allows fetchToken success and no approov service', () {
+  test('default mutator allows fetchToken success only', () {
     final mutator = ApproovServiceMutator.DEFAULT;
     expect(
       () => mutator
@@ -43,8 +43,69 @@ void main() {
     expect(
       () => mutator.handleFetchTokenResult(
           _result(ApproovTokenFetchStatus.NO_APPROOV_SERVICE)),
-      returnsNormally,
+      throwsA(isA<ApproovException>()),
     );
+    expect(
+      () => mutator
+          .handleFetchTokenResult(_result(ApproovTokenFetchStatus.NO_NETWORK)),
+      throwsA(isA<ApproovNetworkException>()),
+    );
+  });
+
+  test('fetchToken exception message has no query, user info or fragment', () {
+    final result = ApproovTokenFetchResult(
+      tokenFetchStatus: ApproovTokenFetchStatus.REJECTED,
+      token: '',
+      secureString: null,
+      arc: '',
+      rejectionReasons: '',
+      isConfigChanged: false,
+      isForceApplyPins: false,
+      measurementConfig: Uint8List(0),
+      loggableToken: '',
+      traceID: null,
+      requestURL: 'https://user:pw@api.example.com:8443/p?key=secret#frag',
+      useApproovStatusIfNoToken: false,
+    );
+    expect(
+      () => ApproovServiceMutator.DEFAULT.handleFetchTokenResult(result),
+      throwsA(isA<ApproovException>().having((e) => e.cause, 'cause',
+          'fetchToken for https://api.example.com:8443/p: REJECTED')),
+    );
+  });
+
+  test('CLOSE_FAILURE is DEFAULT and the standard mutators are named', () {
+    expect(ApproovServiceMutator.CLOSE_FAILURE,
+        same(ApproovServiceMutator.DEFAULT));
+    expect(ApproovServiceMutator.CLOSE_FAILURE.toString(),
+        'ApproovServiceMutator.CLOSE_FAILURE');
+    expect(ApproovServiceMutator.ALWAYS_PROCEED.toString(),
+        'ApproovServiceMutator.ALWAYS_PROCEED');
+    expect(ApproovService.getServiceMutator(),
+        same(ApproovServiceMutator.CLOSE_FAILURE));
+  });
+
+  test('ALWAYS_PROCEED token decisions', () {
+    final mutator = ApproovServiceMutator.ALWAYS_PROCEED;
+    for (final status in ApproovTokenFetchStatus.values) {
+      final expected = (status != ApproovTokenFetchStatus.UNKNOWN_URL) &&
+          (status != ApproovTokenFetchStatus.UNPROTECTED_URL);
+      expect(
+          mutator.handleInterceptorFetchTokenResult(
+              _result(status), 'https://api.example.com'),
+          expected,
+          reason: status.name);
+      expect(
+          mutator.handleInterceptorHeaderSubstitutionResult(
+              _result(status), 'Api-Key'),
+          status == ApproovTokenFetchStatus.SUCCESS,
+          reason: status.name);
+      expect(
+          mutator.handleInterceptorQueryParamSubstitutionResult(
+              _result(status), 'api_key'),
+          status == ApproovTokenFetchStatus.SUCCESS,
+          reason: status.name);
+    }
   });
 
   test(
@@ -60,7 +121,7 @@ void main() {
       mutator.handleInterceptorFetchTokenResult(
           _result(ApproovTokenFetchStatus.UNPROTECTED_URL),
           'https://api.example.com'),
-      isTrue,
+      isFalse,
     );
     expect(
       () => mutator.handleInterceptorFetchTokenResult(
@@ -69,9 +130,26 @@ void main() {
       throwsA(isA<ApproovNetworkException>()),
     );
     expect(
+      () => mutator.handleInterceptorFetchTokenResult(
+          _result(ApproovTokenFetchStatus.REJECTED),
+          'https://api.example.com'),
+      throwsA(isA<ApproovException>()),
+    );
+    expect(
+      () => mutator.handleInterceptorFetchTokenResult(
+          _result(ApproovTokenFetchStatus.NOT_INITIALIZED),
+          'https://api.example.com'),
+      throwsA(isA<ApproovException>()),
+    );
+    expect(
       mutator.handleInterceptorFetchTokenResult(
-          _result(ApproovTokenFetchStatus.NO_NETWORK,
-              proceedOnNetworkFail: true),
+          _result(ApproovTokenFetchStatus.NO_APPROOV_SERVICE),
+          'https://api.example.com'),
+      isTrue,
+    );
+    expect(
+      mutator.handleInterceptorFetchTokenResult(
+          _result(ApproovTokenFetchStatus.UNKNOWN_URL),
           'https://api.example.com'),
       isFalse,
     );
@@ -101,7 +179,7 @@ void main() {
           _result(ApproovTokenFetchStatus.NO_APPROOV_SERVICE,
               useApproovStatusIfNoToken: true),
           'https://api.example.com'),
-      isFalse,
+      isTrue,
     );
   });
 
@@ -122,6 +200,20 @@ void main() {
           _result(ApproovTokenFetchStatus.UNKNOWN_KEY), 'api_key'),
       isFalse,
     );
+    for (final status in [
+      ApproovTokenFetchStatus.REJECTED,
+      ApproovTokenFetchStatus.NO_NETWORK,
+      ApproovTokenFetchStatus.INTERNAL_ERROR,
+    ]) {
+      expect(
+          mutator.handleInterceptorHeaderSubstitutionResult(
+              _result(status), 'Authorization'),
+          isFalse);
+      expect(
+          mutator.handleInterceptorQueryParamSubstitutionResult(
+              _result(status), 'api_key'),
+          isFalse);
+    }
   });
 
   test('mutator methods can be async', () async {
@@ -164,7 +256,6 @@ class _RecordingMutator extends ApproovServiceMutator {
 
 ApproovTokenFetchResult _result(
   ApproovTokenFetchStatus status, {
-  bool proceedOnNetworkFail = false,
   bool useApproovStatusIfNoToken = false,
 }) {
   return ApproovTokenFetchResult(
@@ -179,7 +270,6 @@ ApproovTokenFetchResult _result(
     loggableToken: '',
     traceID: '',
     requestURL: 'https://api.example.com',
-    proceedOnNetworkFail: proceedOnNetworkFail,
     useApproovStatusIfNoToken: useApproovStatusIfNoToken,
   );
 }
