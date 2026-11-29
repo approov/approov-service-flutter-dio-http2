@@ -119,6 +119,55 @@ void main() {
         everyElement('key=secret-value'));
   });
 
+  group('redirect credential headers', () {
+    const appHeaders = {
+      'Authorization': 'Bearer app',
+      'WWW-Authenticate': 'Basic',
+      'Cookie': 'a=b',
+      'Cookie2': 'c=d',
+      'Proxy-Authorization': 'Basic proxy',
+      'Proxy-Authenticate': 'Basic',
+      'X-Other': '1',
+    };
+
+    Future<_FakeCore> redirectTo(String location) async {
+      final core = _FakeCore();
+      final adapter = ApproovDioHttp2Adapter(
+        core: core,
+        http2Adapter: _RecordingAdapter([
+          ResponseBody.fromString('', 302, headers: {
+            'location': [location],
+          }),
+          ResponseBody.fromString('done', 200),
+        ]),
+      );
+      await adapter.fetch(
+        _options('GET', 'https://api.example.com/old',
+            headers: Map.of(appHeaders)),
+        null,
+        null,
+      );
+      return core;
+    }
+
+    test('are kept on a same origin redirect', () async {
+      final core = await redirectTo('/new');
+      expect(core.requests[1].headers.keys, appHeaders.keys);
+    });
+
+    for (final location in [
+      'https://other.example.com/new',
+      'http://api.example.com/new',
+      'https://api.example.com:8443/new',
+    ]) {
+      test('are dropped on a redirect to $location', () async {
+        final core = await redirectTo(location);
+        expect(core.requests[0].headers.keys, containsAll(appHeaders.keys));
+        expect(core.requests[1].headers.keys, ['X-Other']);
+      });
+    }
+  });
+
   test('303 redirect rewrites method to GET and drops body', () async {
     final core = _FakeCore();
     final http2 = _RecordingAdapter([

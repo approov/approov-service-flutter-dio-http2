@@ -53,6 +53,16 @@ class ApproovDioHttp2Adapter implements HttpClientAdapter {
     }
   }
 
+  // the headers removed on a redirect to a different origin
+  static const _crossOriginRedirectHeaders = {
+    'authorization',
+    'www-authenticate',
+    'cookie',
+    'cookie2',
+    'proxy-authorization',
+    'proxy-authenticate',
+  };
+
   final ApproovTransportCore _core;
   final ApproovHttp2FallbackPolicy _fallbackPolicy;
   final ApproovRedirectPolicy _redirectPolicy;
@@ -287,6 +297,13 @@ class ApproovDioHttp2Adapter implements HttpClientAdapter {
         : Stream<Uint8List>.value(replayableBodyBytes);
     var headers = Map<String, dynamic>.of(previous.headers);
 
+    // credential headers are not sent to a different origin, as the dio Http2Adapter does
+    if (!_isSameOrigin(previous.uri, redirectUri)) {
+      headers.removeWhere(
+        (name, _) => _crossOriginRedirectHeaders.contains(name.toLowerCase()),
+      );
+    }
+
     final shouldRewriteToGet = statusCode == 303 ||
         ((statusCode == 301 || statusCode == 302) &&
             previous.method.toUpperCase() == 'POST');
@@ -316,6 +333,12 @@ class ApproovDioHttp2Adapter implements HttpClientAdapter {
       ),
       requestStream: requestStream,
     );
+  }
+
+  bool _isSameOrigin(Uri currentUri, Uri redirectUri) {
+    return currentUri.isScheme(redirectUri.scheme) &&
+        (currentUri.host.toLowerCase() == redirectUri.host.toLowerCase()) &&
+        (currentUri.port == redirectUri.port);
   }
 
   Map<String, dynamic> _withoutBodyHeaders(Map<String, dynamic> headers) {
