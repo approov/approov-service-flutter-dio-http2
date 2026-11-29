@@ -645,10 +645,15 @@ class ApproovException implements Exception {
   /// Root failure reason.
   String? cause;
 
+  /// The error that caused this exception, such as a RequiredBodyDigestException that fails message signing, or
+  /// null if there is none.
+  final Object? error;
+
   /// Creates a new exception with a message.
   ///
   /// @param cause is the underlying error reason
-  ApproovException(String cause) {
+  /// @param error is the error that caused this exception, or null if there is none
+  ApproovException(String cause, {this.error}) {
     this.cause = cause;
   }
 

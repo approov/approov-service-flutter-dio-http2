@@ -40,10 +40,12 @@ export 'message_signing.dart'
     show
         ApproovMessageSigning,
         ApproovSigningContext,
+        RequiredBodyDigestException,
         SignatureBaseBuilder,
         SignatureDigest,
         SignatureParameters,
-        SignatureParametersFactory;
+        SignatureParametersFactory,
+        UnsupportedSignatureAlgorithmException;
 export 'request_mutator.dart'
     show
         ApproovException,

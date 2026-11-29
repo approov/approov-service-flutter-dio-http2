@@ -179,4 +179,11 @@ void main() {
     signer.putHostFactory('api.example.com', null).setDefaultFactory(null);
     expect(signing.factoryFor(Uri.parse('https://api.example.com/p')), isNull);
   });
+
+  test('the signing exceptions are exported and kept as the error', () {
+    final digest = RequiredBodyDigestException('digest');
+    expect(ApproovException('m', error: digest).error, same(digest));
+    expect(ApproovException('m').error, isNull);
+    expect(UnsupportedSignatureAlgorithmException('alg'), isA<StateError>());
+  });
 }
