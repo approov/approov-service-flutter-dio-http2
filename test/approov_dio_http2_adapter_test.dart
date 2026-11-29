@@ -727,7 +727,7 @@ void main() {
     final adapter = ApproovDioHttp2Adapter(
       core: core,
       connectionManagerFactory: (onClientCreate) =>
-          manager = _FakeConnectionManager(onClientCreate),
+          manager = _FakeConnectionManager(onClientCreate, core.pinnedContexts),
     );
     manager.mismatchHosts.add('a.example.com');
 
@@ -814,6 +814,9 @@ class _FakeCore extends ApproovTransportCore {
   final pinningUris = <Uri>[];
   final invalidatedHosts = <String>[];
 
+  // the pinning contexts made by this core, which trust the test servers
+  final pinnedContexts = <SecurityContext>[];
+
   @override
   int currentConfigEpoch = 1;
 
@@ -829,9 +832,17 @@ class _FakeCore extends ApproovTransportCore {
     if (pinning != null) {
       return pinning(uri, currentConfigEpoch, _forceNoConnection);
     }
+    if (_forceNoConnection) {
+      return ApproovPinningConfig(
+        configEpoch: currentConfigEpoch,
+        forceNoConnection: true,
+      );
+    }
+    final context = SecurityContext(withTrustedRoots: false);
+    pinnedContexts.add(context);
     return ApproovPinningConfig(
       configEpoch: currentConfigEpoch,
-      forceNoConnection: _forceNoConnection,
+      securityContext: context,
     );
   }
 
@@ -881,17 +892,35 @@ class _RecordingAdapter implements HttpClientAdapter {
   void close({bool force = false}) {}
 }
 
-// _FakeConnectionManager acts like the dio_http2_adapter connection manager: it runs the client setup for each new
-// connection, fails the handshake when the certificate is rejected and refuses every connection after close. A
-// connection that gets past the handshake is recorded and then fails with a socket error.
+// _FakeConnectionManager acts like the dio_http2_adapter connection manager over SecureSocket. Every test server has a
+// certificate chain that the system trusts. A connection with no context uses the system roots and is accepted. A
+// connection with a context is accepted only if the context is one of the trusted pinning contexts and the host is not
+// in mismatchHosts; otherwise onBadCertificate decides, and a missing callback rejects. A connection that gets past
+// the handshake is kept for its origin and reused, as dio does, and every request on it fails with a socket error.
 class _FakeConnectionManager implements ConnectionManager {
-  _FakeConnectionManager(this._onClientCreate);
+  _FakeConnectionManager(this._onClientCreate, this._trustedContexts);
 
   final void Function(Uri uri, ClientSetting setting) _onClientCreate;
+  final List<SecurityContext> _trustedContexts;
   final mismatchHosts = <String>{};
   final reachedUris = <Uri>[];
+
+  // the setting of each new connection
+  final settings = <ClientSetting>[];
+
+  // each request that reached a connection, with the setting of that connection
+  final used = <(RequestOptions, ClientSetting)>[];
+
+  // called before each new connection is made
+  void Function()? beforeConnect;
+
+  final _connections = <String, ClientSetting>{};
   var closeCalls = 0;
   var _closed = false;
+
+  // onClientCreate gives the setting for a new connection to the uri
+  void Function(Uri uri, ClientSetting setting) get onClientCreate =>
+      _onClientCreate;
 
   @override
   Future<Never> getConnection(
@@ -901,16 +930,29 @@ class _FakeConnectionManager implements ConnectionManager {
     if (_closed) {
       throw Exception('connection manager closed');
     }
-    final setting = ClientSetting();
-    _onClientCreate(options.uri, setting);
-    if (mismatchHosts.contains(options.uri.host)) {
-      final approved =
-          setting.onBadCertificate?.call(_FakeCertificate()) ?? false;
-      if (!approved) {
-        throw const HandshakeException('certificate rejected');
+    final uri = options.uri;
+    final origin = '${uri.scheme}://${uri.host}:${uri.port}';
+    var setting = _connections[origin];
+    if (setting == null) {
+      beforeConnect?.call();
+      setting = ClientSetting();
+      _onClientCreate(uri, setting);
+      settings.add(setting);
+      final context = setting.context;
+      final trusted = (context == null) ||
+          (_trustedContexts.any((trusted) => identical(trusted, context)) &&
+              !mismatchHosts.contains(uri.host));
+      if (!trusted) {
+        final approved =
+            setting.onBadCertificate?.call(_FakeCertificate()) ?? false;
+        if (!approved) {
+          throw const HandshakeException('certificate rejected');
+        }
       }
+      _connections[origin] = setting;
     }
-    reachedUris.add(options.uri);
+    reachedUris.add(uri);
+    used.add((options, setting));
     throw const SocketException('no server in test');
   }
 
@@ -924,7 +966,7 @@ class _FakeConnectionManager implements ConnectionManager {
   }
 
   @override
-  int get cachedConnectionsCount => 0;
+  int get cachedConnectionsCount => _connections.length;
 }
 
 class _ThrowingH2Adapter implements HttpClientAdapter {
