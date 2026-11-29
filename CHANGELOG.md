@@ -42,7 +42,7 @@ Entries marked **Breaking** need a source change. See [Upgrading from 3.5.x](REA
 - Message signing signs the request as it is sent: no fragment, no explicit default port, `/` for an empty path and an IPv6 host in brackets. The `@query` component starts with `?`.
 - A missing install or account signature is logged as a warning once per isolate, and a request sent unsigned as an error once per isolate. Later ones are logged at debug level.
 - An install signature that is not canonical DER is left out of that request only.
-- A request that carries the token header is signed, also when the token header is empty or holds a status.
+- Only a request with a valid Approov token is signed. A request that goes ahead with an empty token or the status in the token header is sent unsigned.
 - A certificate pin mismatch fails only that connection. Later requests on the same `Dio` work.
 - The HTTP/1 fallback uses one pinned client for each origin.
 - A relative redirect `Location` is resolved against the URI your app wrote.

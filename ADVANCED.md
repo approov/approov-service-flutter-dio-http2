@@ -67,7 +67,7 @@ Message signing adds HTTP message signatures (RFC 9421) to a request. It is **of
 
 ### Install the signer
 
-`ApproovDefaultMessageSigning.combined()` gives a signer that adds two signatures to each request that carries the token header:
+`ApproovDefaultMessageSigning.combined()` gives a signer that adds two signatures to each request that carries a valid Approov token:
 
 * `install`, an `ecdsa-p256-sha256` signature with a key unique to the app installation
 * `account`, an `hmac-sha256` signature with the account key that the SDK receives when the app passes attestation
@@ -86,7 +86,7 @@ ApproovService.setServiceMutator(
 
 Installing another mutator, `setServiceMutator(null)` or a successful `initialize` removes the signer. So install it after each `initialize`.
 
-A request that goes ahead after a failed token fetch still carries the token header, empty or with the status. The signer signs it too, over that value. A request with no token header, such as an `UNPROTECTED_URL` request, is not signed.
+The package signs a request only when its token fetch status is `SUCCESS` and the token is not empty. A request can go ahead after a failed token fetch, with an empty token or the status in the token header. The package does not sign it and does not log a missing signature. A backend cannot check a signature without a valid token. A request with no token header, such as an `UNPROTECTED_URL` request, is not signed.
 
 Your backend can check the install signature only if the Approov token carries the install public key. Turn that on for your account with `approov policy -setInstallPubKey on`. See [installation message signing](https://docs.approov.io/operations/message-signing/installation/) and [account message signing](https://docs.approov.io/operations/message-signing/account/).
 
@@ -156,6 +156,7 @@ The package signs the request as it is sent: without the fragment, without an ex
 
 * The default factories do not cover the trace ID header. The OkHttp default factory covers it.
 * The missing signature logs are once per isolate, not once per process.
+* Only a request with a valid token is signed. The OkHttp package also signs a request whose token header is empty or holds the status.
 * `getInstallMessageSignature` returns the raw 64-byte `r||s` signature in base64. The OkHttp package returns DER.
 
 ## Header names
