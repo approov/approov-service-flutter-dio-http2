@@ -479,6 +479,33 @@ static const NSTimeInterval FETCH_CERTIFICATES_TIMEOUT = 3;
     } else if ([@"setDataHashInToken" isEqualToString:call.method]) {
         [Approov setDataHashInToken:call.arguments[@"data"]];
         result(nil);
+    } else if ([@"setInstallAttrsInToken" isEqualToString:call.method]) {
+        // the SDK requires a non-nil string for the install attributes
+        NSString *attrs = call.arguments[@"attrs"];
+        if (![attrs isKindOfClass:[NSString class]]) {
+            result([FlutterError errorWithCode:@"Approov.setInstallAttrsInToken"
+                                       message:@"install attributes must be a string"
+                                       details:nil]);
+            return;
+        }
+        @try {
+            [Approov setInstallAttrsInToken:attrs];
+            result(nil);
+        }
+        @catch (NSException *exception) {
+            result([FlutterError errorWithCode:@"Approov.setInstallAttrsInToken"
+                                       message:exception.reason
+                                       details:nil]);
+        }
+    } else if ([@"getServerAdjustedCurrentTimeMS" isEqualToString:call.method]) {
+        @try {
+            result([NSNumber numberWithLongLong:[Approov getServerAdjustedCurrentTimeMS]]);
+        }
+        @catch (NSException *exception) {
+            result([FlutterError errorWithCode:@"Approov.getServerAdjustedCurrentTimeMS"
+                                       message:exception.reason
+                                       details:nil]);
+        }
     } else if ([@"setDevKey" isEqualToString:call.method]) {
         [Approov setDevKey:call.arguments[@"devKey"]];
         result(nil);

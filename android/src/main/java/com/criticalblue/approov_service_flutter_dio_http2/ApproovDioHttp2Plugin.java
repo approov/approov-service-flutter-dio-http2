@@ -330,6 +330,19 @@ public class ApproovDioHttp2Plugin implements FlutterPlugin, MethodCallHandler {
       } catch(Exception e) {
         result.error("Approov.setDataHashInToken", e.getLocalizedMessage(), null);
       }
+    } else if (call.method.equals("setInstallAttrsInToken")) {
+      try {
+        Approov.setInstallAttrsInToken((String) call.argument("attrs"));
+        result.success(null);
+      } catch(Exception | LinkageError e) {
+        result.error("Approov.setInstallAttrsInToken", e.getLocalizedMessage(), null);
+      }
+    } else if (call.method.equals("getServerAdjustedCurrentTimeMS")) {
+      try {
+        result.success(Approov.getServerAdjustedCurrentTimeMS());
+      } catch(Exception | LinkageError e) {
+        result.error("Approov.getServerAdjustedCurrentTimeMS", e.getLocalizedMessage(), null);
+      }
     } else if (call.method.equals("setDevKey")) {
       try {
         Approov.setDevKey((String) call.argument("devKey"));
