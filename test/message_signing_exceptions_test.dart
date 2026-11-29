@@ -18,17 +18,17 @@ void main() {
     expect(RequiredBodyDigestException('no body').message, 'no body');
   });
 
-  test('a required digest without a body throws RequiredBodyDigestException', () {
+  test('a required digest without a body throws RequiredBodyDigestException',
+      () {
     expect(
-        () => _context().ensureContentDigest(SignatureDigest.sha256,
-            required: true),
+        () => _context()
+            .ensureContentDigest(SignatureDigest.sha256, required: true),
         throwsA(isA<RequiredBodyDigestException>()));
   });
 
   test('an optional digest without a body gives no header', () {
     expect(
-        _context().ensureContentDigest(SignatureDigest.sha256,
-            required: false),
+        _context().ensureContentDigest(SignatureDigest.sha256, required: false),
         isNull);
   });
 

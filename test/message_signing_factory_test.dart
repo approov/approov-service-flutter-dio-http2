@@ -25,10 +25,10 @@ ApproovSigningContext _context(
       traceIDHeaderName: traceIDHeaderName,
     );
 
-List<String> _components(SignatureParameters params) => params
-    .componentIdentifiers
-    .map((item) => item.bareItem.value as String)
-    .toList();
+List<String> _components(SignatureParameters params) =>
+    params.componentIdentifiers
+        .map((item) => item.bareItem.value as String)
+        .toList();
 
 void main() {
   group('algorithms', () {
@@ -60,23 +60,22 @@ void main() {
     });
 
     test('with both algorithms build leaves the alg out', () {
-      final factory = SignatureParametersFactory()
-          .setUseInstallAndAccountMessageSigning();
+      final factory =
+          SignatureParametersFactory().setUseInstallAndAccountMessageSigning();
       expect(factory.build(_context()).algorithmIdentifier, isNull);
     });
 
     test('build sets the alg that is given', () {
-      final factory = SignatureParametersFactory()
-          .setUseInstallAndAccountMessageSigning();
-      expect(factory.build(_context(), alg: _es256).algorithmIdentifier,
-          _es256);
-      expect(factory.build(_context(), alg: _hs256).algorithmIdentifier,
-          _hs256);
+      final factory =
+          SignatureParametersFactory().setUseInstallAndAccountMessageSigning();
+      expect(
+          factory.build(_context(), alg: _es256).algorithmIdentifier, _es256);
+      expect(
+          factory.build(_context(), alg: _hs256).algorithmIdentifier, _hs256);
     });
 
     test('build rejects an unknown alg', () {
-      expect(
-          () => SignatureParametersFactory().build(_context(), alg: 'rsa'),
+      expect(() => SignatureParametersFactory().build(_context(), alg: 'rsa'),
           throwsA(isA<UnsupportedSignatureAlgorithmException>()));
     });
 
@@ -117,7 +116,8 @@ void main() {
       final factory = SignatureParametersFactory.generateCombinedFactory();
       expect(factory.getAlgs(), [_es256, _hs256]);
       final context = _context(traceIDHeaderName: 'approov-traceid');
-      expect(_components(factory.build(context)),
+      expect(
+          _components(factory.build(context)),
           _components(SignatureParametersFactory.generateDefaultFactory()
               .build(context)));
     });
@@ -142,11 +142,10 @@ void main() {
       final factory = SignatureParametersFactory.generateDefaultFactory()
           .setAddApproovTraceIDHeader(true);
       final noName = factory.build(_context());
-      final noHeader = factory.build(_context(
-          traceIDHeaderName: 'approov-traceid',
-          headers: const {
-            'approov-token': ['token']
-          }));
+      final noHeader = factory
+          .build(_context(traceIDHeaderName: 'approov-traceid', headers: const {
+        'approov-token': ['token']
+      }));
       expect(_components(noName), isNot(contains('approov-traceid')));
       expect(_components(noHeader), isNot(contains('approov-traceid')));
     });
@@ -156,7 +155,8 @@ void main() {
     test('host keys are not case sensitive', () {
       final hostFactory = SignatureParametersFactory();
       final signing = ApproovMessageSigning()
-          .setDefaultFactory(SignatureParametersFactory.generateDefaultFactory())
+          .setDefaultFactory(
+              SignatureParametersFactory.generateDefaultFactory())
           .putHostFactory('API.Example.COM', hostFactory);
       expect(signing.factoryFor(Uri.parse('https://api.example.com/x')),
           same(hostFactory));
@@ -171,11 +171,10 @@ void main() {
           .setDefaultFactory(SignatureParametersFactory())
           .putHostFactory('api.example.com', SignatureParametersFactory());
       signing.putHostFactory('api.example.com', null);
-      expect(signing.factoryFor(Uri.parse('https://api.example.com/')),
-          isNotNull);
+      expect(
+          signing.factoryFor(Uri.parse('https://api.example.com/')), isNotNull);
       signing.setDefaultFactory(null);
-      expect(signing.factoryFor(Uri.parse('https://api.example.com/')),
-          isNull);
+      expect(signing.factoryFor(Uri.parse('https://api.example.com/')), isNull);
       expect(
           signing.buildParametersFor(
               Uri.parse('https://api.example.com/'), _context()),
@@ -188,7 +187,9 @@ void main() {
       final uri = Uri.parse('https://api.example.com/v1');
       final params = signing.buildParametersFor(uri, _context())!;
       expect(signing.algsFor(uri, params), [_es256, _hs256]);
-      expect(signing.algsFor(uri, SignatureParameters.copy(params)..setAlg(_hs256)),
+      expect(
+          signing.algsFor(
+              uri, SignatureParameters.copy(params)..setAlg(_hs256)),
           [_hs256]);
     });
 
