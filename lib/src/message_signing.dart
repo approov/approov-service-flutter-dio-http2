@@ -308,7 +308,9 @@ class SignatureParametersFactory {
           : ApproovMessageSigning.algES256);
     }
 
-    final now = DateTime.now().toUtc().millisecondsSinceEpoch ~/ 1000;
+    final now = (context.signatureTimeMs ??
+            DateTime.now().toUtc().millisecondsSinceEpoch) ~/
+        1000;
     if (_addCreated) params.setCreated(now);
     if (_expiresLifetimeSeconds > 0)
       params.setExpires(now + _expiresLifetimeSeconds);
@@ -447,6 +449,7 @@ class ApproovSigningContext {
     required this.bodyBytes,
     required this.tokenHeaderName,
     this.traceIDHeaderName,
+    this.signatureTimeMs,
     this.onSetHeader,
     this.onAddHeader,
   }) : _headers = LinkedHashMap<String, List<String>>.fromEntries(
@@ -460,6 +463,10 @@ class ApproovSigningContext {
 
   // the name of the Approov trace ID header added to the request, or null if there is none
   final String? traceIDHeaderName;
+
+  // the time of signing in milliseconds since the epoch, used for the created and expires parameters,
+  // normally the server adjusted time, or null to use the device clock
+  final int? signatureTimeMs;
   final LinkedHashMap<String, List<String>> _headers;
 
   final void Function(String name, String value)? onSetHeader;
