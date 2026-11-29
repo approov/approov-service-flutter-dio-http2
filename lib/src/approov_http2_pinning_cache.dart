@@ -52,6 +52,9 @@ class ApproovHttp2PinningCache {
     _activeConfig.removeWhere((key, _) => key.contains('://$normalizedHost:'));
   }
 
+  // the config epoch the cached pinning belongs to
+  int get configEpoch => _core.currentConfigEpoch;
+
   bool handleBadCertificate(
       X509Certificate certificate, String host, int port) {
     final callback = lookup(Uri(scheme: 'https', host: host, port: port))
@@ -82,6 +85,8 @@ class ApproovHttp2PinningCache {
     return '${_originKey(uri)}|p:${shouldApplyPinning ? 1 : 0}'
         '|e:${_core.currentConfigEpoch}';
   }
+
+  String originKey(Uri uri) => _originKey(uri);
 
   String _originKey(Uri uri) {
     final port = uri.hasPort ? uri.port : (uri.scheme == 'https' ? 443 : 80);
