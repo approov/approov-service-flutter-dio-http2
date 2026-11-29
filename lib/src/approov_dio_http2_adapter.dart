@@ -3,6 +3,7 @@ import 'dart:typed_data';
 
 import 'package:dio/dio.dart';
 import 'package:dio_http2_adapter/dio_http2_adapter.dart';
+import 'package:flutter/foundation.dart' show visibleForTesting;
 
 import 'approov_dio_http1_fallback_adapter.dart';
 import 'approov_dio_request_mapper.dart';
@@ -23,6 +24,10 @@ class ApproovDioHttp2Adapter implements HttpClientAdapter {
     Duration handshakeTimeout = const Duration(seconds: 15),
     HttpClientAdapter? http2Adapter,
     HttpClientAdapter? http1FallbackAdapter,
+    @visibleForTesting
+    ConnectionManager Function(
+      void Function(Uri uri, ClientSetting setting) onClientCreate,
+    )? connectionManagerFactory,
   })  : _core = core ?? const ApproovDioTransportCore(),
         _fallbackPolicy = fallbackPolicy,
         _redirectPolicy = redirectPolicy,
@@ -35,33 +40,12 @@ class ApproovDioHttp2Adapter implements HttpClientAdapter {
     if (http2Adapter != null) {
       _http2Adapter = http2Adapter;
     } else {
-      _connectionManager = ConnectionManager(
-        idleTimeout: idleTimeout,
-        handshakeTimout: handshakeTimeout,
-        onClientCreate: (uri, config) {
-          final pinning = _pinningCache.lookup(uri);
-          if (pinning == null || pinning.pinningBypassed) return;
-          config.context = pinning.securityContext;
-          config.onBadCertificate = (certificate) {
-            _connectionManager.close(force: true);
-            return _pinningCache.handleBadCertificate(
-              certificate,
-              uri.host,
-              uri.port,
-            );
-          };
-          config.validateCertificate = (certificate, host, port) {
-            final validator = pinning.validateCertificate;
-            if (validator == null) return true;
-            final approved = validator(certificate, host, port);
-            if (!approved) {
-              _pinningCache.invalidateHost(host);
-              _connectionManager.close(force: true);
-            }
-            return approved;
-          };
-        },
-      );
+      _connectionManager = connectionManagerFactory?.call(_configureClient) ??
+          ConnectionManager(
+            idleTimeout: idleTimeout,
+            handshakeTimout: handshakeTimeout,
+            onClientCreate: _configureClient,
+          );
       _http2Adapter = Http2Adapter(
         _connectionManager,
         onNotSupported: _handleHttp2NotSupported,
@@ -103,6 +87,30 @@ class ApproovDioHttp2Adapter implements HttpClientAdapter {
     _closed = true;
     _http2Adapter.close(force: force);
     _http1FallbackAdapter.close(force: force);
+  }
+
+  // sets the pinning for a new HTTP/2 connection. A certificate that does not match the pins fails only that
+  // connection: the host pinning is prepared again for the next request and other connections are not affected.
+  void _configureClient(Uri uri, ClientSetting config) {
+    final pinning = _pinningCache.lookup(uri);
+    if (pinning == null || pinning.pinningBypassed) return;
+    config.context = pinning.securityContext;
+    config.onBadCertificate = (certificate) {
+      return _pinningCache.handleBadCertificate(
+        certificate,
+        uri.host,
+        uri.port,
+      );
+    };
+    config.validateCertificate = (certificate, host, port) {
+      final validator = pinning.validateCertificate;
+      if (validator == null) return true;
+      final approved = validator(certificate, host, port);
+      if (!approved) {
+        _pinningCache.invalidateHost(host);
+      }
+      return approved;
+    };
   }
 
   Future<ResponseBody> _fetchWithManualRedirects(

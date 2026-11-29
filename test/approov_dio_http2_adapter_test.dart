@@ -531,6 +531,45 @@ void main() {
     );
   });
 
+  test('certificate pin mismatch fails only that connection', () async {
+    final core = _FakeCore();
+    late _FakeConnectionManager manager;
+    final adapter = ApproovDioHttp2Adapter(
+      core: core,
+      connectionManagerFactory: (onClientCreate) =>
+          manager = _FakeConnectionManager(onClientCreate),
+    );
+    manager.mismatchHosts.add('a.example.com');
+
+    await expectLater(
+      adapter.fetch(_options('GET', 'https://a.example.com/one'), null, null),
+      throwsA(anything),
+    );
+    expect(manager.reachedUris, isEmpty);
+    expect(core.invalidatedHosts, ['a.example.com']);
+
+    await expectLater(
+      adapter.fetch(_options('GET', 'https://b.example.com/two'), null, null),
+      throwsA(isA<DioException>()),
+    );
+    manager.mismatchHosts.clear();
+    await expectLater(
+      adapter.fetch(_options('GET', 'https://a.example.com/one'), null, null),
+      throwsA(isA<DioException>()),
+    );
+
+    expect(manager.closeCalls, 0);
+    expect(manager.reachedUris, [
+      Uri.parse('https://b.example.com/two'),
+      Uri.parse('https://a.example.com/one'),
+    ]);
+    expect(core.pinningUris, [
+      Uri.parse('https://a.example.com/one'),
+      Uri.parse('https://b.example.com/two'),
+      Uri.parse('https://a.example.com/one'),
+    ]);
+  });
+
   test('cancel future is passed to delegate transport', () async {
     final http2 = _RecordingAdapter([
       ResponseBody.fromString('ok', 200),
@@ -650,6 +689,52 @@ class _RecordingAdapter implements HttpClientAdapter {
 
   @override
   void close({bool force = false}) {}
+}
+
+// _FakeConnectionManager acts like the dio_http2_adapter connection manager: it runs the client setup for each new
+// connection, fails the handshake when the certificate is rejected and refuses every connection after close. A
+// connection that gets past the handshake is recorded and then fails with a socket error.
+class _FakeConnectionManager implements ConnectionManager {
+  _FakeConnectionManager(this._onClientCreate);
+
+  final void Function(Uri uri, ClientSetting setting) _onClientCreate;
+  final mismatchHosts = <String>{};
+  final reachedUris = <Uri>[];
+  var closeCalls = 0;
+  var _closed = false;
+
+  @override
+  Future<Never> getConnection(
+    RequestOptions options,
+    List<RedirectRecord> redirects,
+  ) async {
+    if (_closed) {
+      throw Exception('connection manager closed');
+    }
+    final setting = ClientSetting();
+    _onClientCreate(options.uri, setting);
+    if (mismatchHosts.contains(options.uri.host)) {
+      final approved =
+          setting.onBadCertificate?.call(_FakeCertificate()) ?? false;
+      if (!approved) {
+        throw const HandshakeException('certificate rejected');
+      }
+    }
+    reachedUris.add(options.uri);
+    throw const SocketException('no server in test');
+  }
+
+  @override
+  void removeConnection(Object transport) {}
+
+  @override
+  void close({bool force = false}) {
+    closeCalls += 1;
+    _closed = true;
+  }
+
+  @override
+  int get cachedConnectionsCount => 0;
 }
 
 class _ThrowingH2Adapter implements HttpClientAdapter {
