@@ -1,6 +1,6 @@
 name: approov_service_flutter_dio_http2
 description: Approov support for Flutter Dio clients using HTTP/2.
-version: 3.5.0
+version: 3.7.0
 homepage: https://approov.io
 repository: https://github.com/approov/approov-service-flutter-dio-http2
 issue_tracker: https://github.com/approov/approov-service-flutter-dio-http2/issues
