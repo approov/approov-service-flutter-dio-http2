@@ -2390,12 +2390,23 @@ class ApproovService {
     _isApproovEnabled = false;
     _initialConfig = null;
     _futureInitialization = null;
+    _isRootIsolate = false;
+    _configEpoch = 0;
+    _platformTransactions = Map<String, Completer<dynamic>>();
+    _approovTokenHeader = APPROOV_HEADER;
+    _approovTokenPrefix = APPROOV_TOKEN_PREFIX;
+    _approovTraceIDHeader = APPROOV_TRACE_ID_HEADER;
     _serviceMutator = ApproovServiceMutator.DEFAULT;
     _useApproovStatusIfNoToken = false;
     _bindingHeader = null;
     _substitutionHeaders = {};
     _substitutionQueryParams = {};
     _exclusionURLRegexs = {};
+    _messageSigning = null;
+    _installMessageSigningAvailable = true;
+    _messageSignatureDeprecationLogged = false;
+    _hostCertificates = Map<String, List<Uint8List>?>();
+    _approovLoggingLevel = ApproovLogLevel.WARNING;
   }
 }
 

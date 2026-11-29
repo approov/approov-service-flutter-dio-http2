@@ -184,6 +184,34 @@ void main() {
     });
   });
 
+  test('resetForTesting resets the configuration', () async {
+    await ApproovService.initialize('config');
+    ApproovService.setTokenHeader('Authorization', 'Bearer ');
+    ApproovService.setTraceIDHeader(null);
+    ApproovService.setUseApproovStatusIfNoToken(true);
+    ApproovService.setBindingHeader('X-Bind');
+    ApproovService.addSubstitutionHeader('X-Key', null);
+    ApproovService.setServiceMutator(ApproovServiceMutator.ALWAYS_PROCEED);
+    ApproovService.setLoggingLevel(ApproovLogLevel.OFF);
+    ApproovService.enableMessageSigning();
+
+    ApproovService.resetForTesting();
+
+    expect(ApproovService.isApproovServiceEnabled(), isFalse);
+    expect(ApproovService.isApproovProtectionEnabled(), isFalse);
+    expect(ApproovService.getTokenHeader(), 'Approov-Token');
+    expect(ApproovService.getTokenPrefix(), '');
+    expect(ApproovService.getTraceIDHeader(), 'Approov-TraceID');
+    expect(ApproovService.getUseApproovStatusIfNoToken(), isFalse);
+    expect(ApproovService.getServiceMutator(),
+        same(ApproovServiceMutator.DEFAULT));
+    expect(ApproovService.getLoggingLevel(), ApproovLogLevel.WARNING);
+    expect(ApproovService.messageSigningForTesting(), isNull);
+    expect(ApproovService.currentConfigEpoch, 0);
+    // a binding header that was reset no longer blocks the same substitution header
+    ApproovService.addSubstitutionHeader('X-Bind', null);
+  });
+
   test('getMessageSignature still works while deprecated', () async {
     await ApproovService.initialize('config');
     // ignore: deprecated_member_use
