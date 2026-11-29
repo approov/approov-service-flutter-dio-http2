@@ -2390,8 +2390,10 @@ class ApproovService {
   static Future<ApproovPreparedRequest> prepareTransportRequest(
     ApproovTransportRequest request,
   ) async {
+    // an empty query is dropped as the dio adapters do not send its "?", so that the URI signed is the one sent
+    final uri = _withoutEmptyQuery(request.uri);
     final preparation = await _prepareRequestForApproov(
-        request.method, request.uri, request.headers, request.mutator);
+        request.method, uri, request.headers, request.mutator);
     final mutableRequest = _ApproovTransportRequestAdapter(
       method: request.method,
       uri: preparation.uri,
@@ -2418,6 +2420,17 @@ class ApproovService {
       mutations: preparation.requestMutations,
       mutator: preparation.mutator,
     );
+  }
+
+  /// Removes the "?" of an empty query from a URI, keeping any fragment.
+  ///
+  /// @param uri is the URI of the request
+  /// @return the URI without an empty query
+  static Uri _withoutEmptyQuery(Uri uri) {
+    if (!uri.hasQuery || uri.query.isNotEmpty) return uri;
+    final text = uri.removeFragment().toString();
+    final withoutQuery = Uri.parse(text.substring(0, text.length - 1));
+    return uri.hasFragment ? withoutQuery.replace(fragment: uri.fragment) : withoutQuery;
   }
 
   /// Prepares pinning state for a URI without creating an HttpClient delegate. Before initialization, in bypass

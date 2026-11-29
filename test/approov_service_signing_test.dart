@@ -375,12 +375,38 @@ void main() {
     expect(header(prepared, 'Signature-Input'), contains('"content-digest"'));
   });
 
+  test('the signed URI has no empty query and no fragment', () async {
+    ApproovService.setServiceMutator(ApproovDefaultMessageSigning.combined());
+    final prepared = await ApproovService.prepareTransportRequest(
+        transportRequest('https://api.example.com/p?#frag'));
+    expect(prepared.uri.toString(), 'https://api.example.com/p#frag');
+    expect(signing.installMessages.single,
+        contains('"@target-uri": https://api.example.com/p\n'));
+  });
+
   test('getInstallMessageSignature returns the raw signature', () async {
     expect(await ApproovService.getInstallMessageSignature('m'),
         base64Encode(rawSignature));
     signing.installDer = base64Encode(nonCanonicalDer);
     await expectLater(ApproovService.getInstallMessageSignature('m'),
         throwsA(isA<ApproovException>()));
+  });
+
+  test('the adapter sends the URI that is signed', () async {
+    ApproovService.setServiceMutator(ApproovDefaultMessageSigning.combined());
+    final http2 = RecordingAdapter([ResponseBody.fromString('done', 200)]);
+    final adapter =
+        ApproovDioHttp2Adapter(core: const SigningCore(), http2Adapter: http2);
+    await adapter.fetch(
+      RequestOptions(method: 'GET', path: 'https://api.example.com/p?#frag'),
+      null,
+      null,
+    );
+    final sent = http2.requests.single.uri;
+    expect(sent.hasQuery, isFalse);
+    expect(sent.path, '/p');
+    expect(signing.installMessages.single,
+        contains('"@target-uri": https://api.example.com/p\n'));
   });
 
   test('every redirect hop is signed again', () async {
