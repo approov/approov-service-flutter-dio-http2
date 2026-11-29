@@ -158,10 +158,19 @@ class SignatureParametersFactory {
   SignatureParameters? _baseParameters;
   String? _bodyDigestAlgorithm;
   bool _bodyDigestRequired = false;
+
+  // true to produce the install message signature (ECDSA P-256 with the per installation key)
+  bool _useInstallMessageSigning = false;
+
+  // true to produce the account message signature (HMAC-SHA256 with the account key), so that a bare
+  // factory produces the account signature only
   bool _useAccountMessageSigning = true;
   bool _addCreated = false;
   int _expiresLifetimeSeconds = 0;
   bool _addApproovTokenHeader = false;
+
+  // true to add the Approov trace ID header to the covered components when the request carries it
+  bool _addApproovTraceIDHeader = false;
   final List<String> _optionalHeaders = <String>[];
   bool _debugMode = false;
 
@@ -184,16 +193,48 @@ class SignatureParametersFactory {
     return this;
   }
 
-  /// Switches signing to the install (ECDSA) key path.
+  /// Sets the factory to produce only the install message signature (ECDSA P-256).
+  ///
+  /// @return this factory for method chaining
   SignatureParametersFactory setUseInstallMessageSigning() {
+    _useInstallMessageSigning = true;
     _useAccountMessageSigning = false;
     return this;
   }
 
-  /// Switches signing to the account (HMAC) key path.
+  /// Sets the factory to produce only the account message signature (HMAC-SHA256). This is the default of a
+  /// newly constructed factory.
+  ///
+  /// @return this factory for method chaining
   SignatureParametersFactory setUseAccountMessageSigning() {
+    _useInstallMessageSigning = false;
     _useAccountMessageSigning = true;
     return this;
+  }
+
+  /// Sets the factory to produce both the install and the account message signatures, as the members
+  /// "install" and "account" of the same Signature and Signature-Input headers over the same covered
+  /// components.
+  ///
+  /// @return this factory for method chaining
+  SignatureParametersFactory setUseInstallAndAccountMessageSigning() {
+    _useInstallMessageSigning = true;
+    _useAccountMessageSigning = true;
+    return this;
+  }
+
+  /// Gets the signature algorithms of this factory, in the order the signatures are added to the request.
+  ///
+  /// @return a new list of the algorithm identifiers
+  /// @throws StateError if no signature is enabled
+  List<String> getAlgs() {
+    final algs = <String>[];
+    if (_useInstallMessageSigning) algs.add(ApproovMessageSigning.algES256);
+    if (_useAccountMessageSigning) algs.add(ApproovMessageSigning.algHS256);
+    if (algs.isEmpty) {
+      throw StateError('No message signing algorithm is enabled');
+    }
+    return algs;
   }
 
   /// Enables or disables emitting the `created` parameter.
@@ -214,6 +255,16 @@ class SignatureParametersFactory {
     return this;
   }
 
+  /// Sets whether the Approov trace ID header is added to the covered components when the request carries it.
+  /// This is off by default.
+  ///
+  /// @param add is true to cover the Approov trace ID header
+  /// @return this factory for method chaining
+  SignatureParametersFactory setAddApproovTraceIDHeader(bool add) {
+    _addApproovTraceIDHeader = add;
+    return this;
+  }
+
   /// Adds additional headers to sign when present on the request.
   SignatureParametersFactory addOptionalHeaders(List<String> headers) {
     for (final header in headers) {
@@ -231,14 +282,31 @@ class SignatureParametersFactory {
     return this;
   }
 
-  /// Builds a concrete parameter set for the supplied signing context.
-  SignatureParameters build(ApproovSigningContext context) {
+  /// Builds the signature parameters for a request. If the factory has one algorithm then the parameters
+  /// carry it. If the factory has both algorithms then the parameters carry no algorithm, and the caller
+  /// makes a copy for each algorithm of getAlgs() with SignatureParameters.copy and setAlg, so that each
+  /// signature covers the same components.
+  ///
+  /// @param context is the request to be signed
+  /// @param alg is the algorithm to set on the parameters, or null to use the algorithm of the factory
+  /// @return the signature parameters
+  /// @throws UnsupportedSignatureAlgorithmException if alg is not a supported algorithm
+  /// @throws RequiredBodyDigestException if a body digest configured as required cannot be made
+  SignatureParameters build(ApproovSigningContext context, {String? alg}) {
     final params = _baseParameters != null
         ? SignatureParameters.copy(_baseParameters!)
         : SignatureParameters();
     params.debugMode = _debugMode;
-    params.setAlg(
-        _useAccountMessageSigning ? 'hmac-sha256' : 'ecdsa-p256-sha256');
+    if (alg != null) {
+      // check the algorithm is supported before it is used
+      ApproovMessageSigning.signatureIdForAlg(alg);
+      params.setAlg(alg);
+    } else if (_useInstallMessageSigning != _useAccountMessageSigning) {
+      // a single algorithm is set on the parameters, while both algorithms leave it to the caller
+      params.setAlg(_useAccountMessageSigning
+          ? ApproovMessageSigning.algHS256
+          : ApproovMessageSigning.algES256);
+    }
 
     final now = DateTime.now().toUtc().millisecondsSinceEpoch ~/ 1000;
     if (_addCreated) params.setCreated(now);
@@ -249,6 +317,13 @@ class SignatureParametersFactory {
       final tokenHeader = context.tokenHeaderName;
       if (tokenHeader != null && context.hasField(tokenHeader)) {
         params.addComponentIdentifier(tokenHeader);
+      }
+    }
+
+    if (_addApproovTraceIDHeader) {
+      final traceIDHeader = context.traceIDHeaderName;
+      if ((traceIDHeader != null) && context.hasField(traceIDHeader)) {
+        params.addComponentIdentifier(traceIDHeader);
       }
     }
 
@@ -302,6 +377,17 @@ class SignatureParametersFactory {
       'content-length',
       'content-type'
     ]).setBodyDigestConfig(SignatureDigest.sha256.identifier, required: false);
+  }
+
+  /// Generates the default Approov configuration set to produce both the install and the account message
+  /// signatures. This is generateDefaultFactory().setUseInstallAndAccountMessageSigning().
+  ///
+  /// @param overrideBase is the base parameters to use, or null for the default covered components
+  /// @return a new factory
+  static SignatureParametersFactory generateCombinedFactory(
+      {SignatureParameters? overrideBase}) {
+    return generateDefaultFactory(overrideBase: overrideBase)
+        .setUseInstallAndAccountMessageSigning();
   }
 }
 
@@ -360,6 +446,7 @@ class ApproovSigningContext {
     required Map<String, List<String>> headers,
     required this.bodyBytes,
     required this.tokenHeaderName,
+    this.traceIDHeaderName,
     this.onSetHeader,
     this.onAddHeader,
   }) : _headers = LinkedHashMap<String, List<String>>.fromEntries(
@@ -370,6 +457,9 @@ class ApproovSigningContext {
   final Uri uri;
   final Uint8List? bodyBytes;
   final String? tokenHeaderName;
+
+  // the name of the Approov trace ID header added to the request, or null if there is none
+  final String? traceIDHeaderName;
   final LinkedHashMap<String, List<String>> _headers;
 
   final void Function(String name, String value)? onSetHeader;
@@ -495,32 +585,96 @@ class ApproovSigningContext {
 
 /// Coordinates signature parameter factories across different hosts.
 class ApproovMessageSigning {
+  // the algorithm identifier of the install message signature
+  static const String algES256 = 'ecdsa-p256-sha256';
+
+  // the algorithm identifier of the account message signature
+  static const String algHS256 = 'hmac-sha256';
+
+  // the signature identifier (dictionary member name) of the install message signature
+  static const String sigIdInstall = 'install';
+
+  // the signature identifier (dictionary member name) of the account message signature
+  static const String sigIdAccount = 'account';
+
   SignatureParametersFactory? _defaultFactory;
+
+  // factories for individual hosts, keyed by the lowercase host name without any port
   final Map<String, SignatureParametersFactory> _hostFactories = {};
 
-  /// Sets the fallback factory used when a host-specific one is absent.
-  ApproovMessageSigning setDefaultFactory(SignatureParametersFactory factory) {
+  /// Gets the signature identifier used as the Signature and Signature-Input member name for an algorithm.
+  ///
+  /// @param alg is the algorithm identifier
+  /// @return "install" for ecdsa-p256-sha256 or "account" for hmac-sha256
+  /// @throws UnsupportedSignatureAlgorithmException if alg is not a supported algorithm
+  static String signatureIdForAlg(String alg) {
+    switch (alg) {
+      case algES256:
+        return sigIdInstall;
+      case algHS256:
+        return sigIdAccount;
+      default:
+        throw UnsupportedSignatureAlgorithmException(
+            'Message signing: unsupported algorithm identifier: $alg');
+    }
+  }
+
+  /// Sets the factory used for every host without a factory of its own.
+  ///
+  /// @param factory is the factory to use, or null to sign nothing for such hosts
+  /// @return this object for method chaining
+  ApproovMessageSigning setDefaultFactory(SignatureParametersFactory? factory) {
     _defaultFactory = factory;
     return this;
   }
 
-  /// Registers a signature parameters factory for a specific host.
+  /// Sets the factory for a specific host. The host name is not case sensitive.
+  ///
+  /// @param host is the host name without any port
+  /// @param factory is the factory to use, or null to remove the factory for the host
+  /// @return this object for method chaining
   ApproovMessageSigning putHostFactory(
-      String host, SignatureParametersFactory factory) {
-    _hostFactories[host] = factory;
+      String host, SignatureParametersFactory? factory) {
+    final key = host.toLowerCase();
+    if (factory == null) {
+      _hostFactories.remove(key);
+    } else {
+      _hostFactories[key] = factory;
+    }
     return this;
   }
 
-  /// Looks up the factory to use for the provided host.
-  SignatureParametersFactory? _factoryForHost(String host) {
-    return _hostFactories[host] ?? _defaultFactory;
+  /// Gets the factory to use for a request.
+  ///
+  /// @param uri is the URI of the request
+  /// @return the factory for the host of the URI, the default factory, or null if there is neither
+  SignatureParametersFactory? factoryFor(Uri uri) {
+    return _hostFactories[uri.host.toLowerCase()] ?? _defaultFactory;
   }
 
   /// Builds signature parameters for the supplied URI if a factory is configured.
+  ///
+  /// @param uri is the URI of the request
+  /// @param context is the request to be signed
+  /// @return the signature parameters, or null if the request is not to be signed
+  /// @throws RequiredBodyDigestException if a body digest configured as required cannot be made
   SignatureParameters? buildParametersFor(
       Uri uri, ApproovSigningContext context) {
-    final factory = _factoryForHost(uri.host);
+    final factory = factoryFor(uri);
     if (factory == null) return null;
     return factory.build(context);
+  }
+
+  /// Gets the algorithms to sign a request with. This is the algorithm of the parameters if they have one,
+  /// otherwise the algorithms of the factory for the request.
+  ///
+  /// @param uri is the URI of the request
+  /// @param params is the signature parameters built for the request
+  /// @return the algorithm identifiers, in the order the signatures are added to the request
+  /// @throws StateError if the factory has no algorithm enabled
+  List<String> algsFor(Uri uri, SignatureParameters params) {
+    final alg = params.algorithmIdentifier;
+    if (alg != null) return <String>[alg];
+    return factoryFor(uri)?.getAlgs() ?? <String>[algES256];
   }
 }
