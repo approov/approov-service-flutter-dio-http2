@@ -11,17 +11,14 @@ void main() {
     ApproovService.setUseApproovStatusIfNoToken(false);
   });
 
-  test('setServiceMutator and aliases update active mutator', () {
+  test('setServiceMutator updates active mutator', () {
     final custom = _RecordingMutator();
     ApproovService.setServiceMutator(custom);
     expect(ApproovService.getServiceMutator(), same(custom));
 
-    final alias = _RecordingMutator();
-    ApproovService.setApproovInterceptorExtensions(alias);
-    expect(ApproovService.getApproovInterceptorExtensions(), same(alias));
-
     ApproovService.setServiceMutator(null);
-    expect(ApproovService.getServiceMutator(), isNot(same(custom)));
+    expect(ApproovService.getServiceMutator(),
+        same(ApproovServiceMutator.DEFAULT));
   });
 
   test('default mutator throws rejection for precheck rejected', () {

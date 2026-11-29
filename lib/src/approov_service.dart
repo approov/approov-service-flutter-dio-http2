@@ -154,9 +154,6 @@ class ApproovService {
   // shows if this is the root or a background isolate
   static bool _isRootIsolate = false;
 
-  // true if the interceptor should proceed on network failures and not add an Approov token
-  static bool _proceedOnNetworkFail = false;
-
   // true if network-related token fetch failures should be injected in the configured
   // token header as status enum values when no token is available.
   static bool _useApproovStatusIfNoToken = false;
@@ -586,20 +583,6 @@ class ApproovService {
     });
   }
 
-  /// Sets a flag indicating if the network interceptor should proceed anyway if it is
-  /// not possible to obtain an Approov token due to a networking failure. If this is set
-  /// then your backend API can receive calls without the expected Approov token header
-  /// being added, or without header/query parameter substitutions being made. Note that
-  /// this should be used with caution because it may allow a connection to be established
-  /// before any dynamic pins have been received via Approov, thus potentially opening the
-  /// channel to a MitM.
-  ///
-  /// @param proceed is true if Approov networking fails should allow continuation
-  static void setProceedOnNetworkFail(bool proceed) {
-    Log.d("$TAG: setProceedOnNetworkFail $proceed");
-    _proceedOnNetworkFail = proceed;
-  }
-
   /// Enables or disables status fallback in the configured token header when no token
   /// is available.
   ///
@@ -797,30 +780,6 @@ class ApproovService {
     return _serviceMutator;
   }
 
-  /// Sets interceptor extensions via the legacy API alias.
-  ///
-  /// This method is retained for compatibility and delegates to
-  /// [setServiceMutator].
-  ///
-  /// @param mutator is the mutator implementation, or null to reset to default
-  /// @deprecated Use [setServiceMutator] instead.
-  @Deprecated('Use setServiceMutator instead')
-  static void setApproovInterceptorExtensions(ApproovServiceMutator? mutator) {
-    setServiceMutator(mutator);
-  }
-
-  /// Gets interceptor extensions via the legacy API alias.
-  ///
-  /// This method is retained for compatibility and delegates to
-  /// [getServiceMutator].
-  ///
-  /// @return the active mutator implementation
-  /// @deprecated Use [getServiceMutator] instead.
-  @Deprecated('Use getServiceMutator instead')
-  static ApproovServiceMutator getApproovInterceptorExtensions() {
-    return getServiceMutator();
-  }
-
   /// Adds the name of a header which should be subject to secure strings substitution. This
   /// means that if the header is present then the value will be used as a key to look up a
   /// secure string value which will be substituted into the header value instead. This allows
@@ -902,17 +861,6 @@ class ApproovService {
     _exclusionURLRegexs.remove(urlRegex);
   }
 
-  /// Starts a prefetch to lower the effective latency of a subsequent token or secure string fetch by
-  /// starting the operation earlier so the subsequent fetch should be able to use cached data.
-  static void prefetch() async {
-    try {
-      ApproovService._fetchApproovToken("https://approov.io/");
-      Log.d("$TAG: prefetch started");
-    } on ApproovException catch (e) {
-      Log.e("$TAG: prefetch: exception ${e.cause}");
-    }
-  }
-
   /// Performs a precheck to determine if the app will pass attestation. This requires secure
   /// strings to be enabled for the account, although no strings need to be set up. This will
   /// likely require network access so may take some time to complete. It should always be called
@@ -968,7 +916,6 @@ class ApproovService {
       Map fetchResultMap = await completer.future;
       fetchResult = ApproovTokenFetchResult.fromTokenFetchResultMap(
         fetchResultMap,
-        proceedOnNetworkFail: _proceedOnNetworkFail,
         useApproovStatusIfNoToken: _useApproovStatusIfNoToken,
       );
       String isolate = _isRootIsolate ? "root" : "background";
@@ -1069,7 +1016,6 @@ class ApproovService {
       return ApproovTokenFetchResult.fromTokenFetchResultMap(
         results,
         requestURL: url,
-        proceedOnNetworkFail: _proceedOnNetworkFail,
         useApproovStatusIfNoToken: _useApproovStatusIfNoToken,
       );
     } catch (err) {
@@ -1260,7 +1206,6 @@ class ApproovService {
       Map fetchResultMap = await completer.future;
       fetchResult = ApproovTokenFetchResult.fromTokenFetchResultMap(
         fetchResultMap,
-        proceedOnNetworkFail: _proceedOnNetworkFail,
         useApproovStatusIfNoToken: _useApproovStatusIfNoToken,
       );
       String isolate = _isRootIsolate ? "root" : "background";
@@ -1330,7 +1275,6 @@ class ApproovService {
       Map fetchResultMap = await completer.future;
       fetchResult = ApproovTokenFetchResult.fromTokenFetchResultMap(
         fetchResultMap,
-        proceedOnNetworkFail: _proceedOnNetworkFail,
         useApproovStatusIfNoToken: _useApproovStatusIfNoToken,
       );
       String isolate = _isRootIsolate ? "root" : "background";
@@ -1433,7 +1377,6 @@ class ApproovService {
           ApproovTokenFetchResult.fromTokenFetchResultMap(
         results,
         requestURL: url,
-        proceedOnNetworkFail: _proceedOnNetworkFail,
         useApproovStatusIfNoToken: _useApproovStatusIfNoToken,
       );
       return tokenFetchResult;
@@ -1505,7 +1448,6 @@ class ApproovService {
         fetchResult = ApproovTokenFetchResult.fromTokenFetchResultMap(
           fetchResultMap,
           requestURL: url,
-          proceedOnNetworkFail: _proceedOnNetworkFail,
           useApproovStatusIfNoToken: _useApproovStatusIfNoToken,
         );
         String isolate = _isRootIsolate ? "root" : "background";
@@ -1699,7 +1641,6 @@ class ApproovService {
               ApproovTokenFetchResult.fromTokenFetchResultMap(
             fetchResultMap,
             requestURL: requestUrl,
-            proceedOnNetworkFail: _proceedOnNetworkFail,
             useApproovStatusIfNoToken: _useApproovStatusIfNoToken,
           );
           String isolate = _isRootIsolate ? "root" : "background";
@@ -2297,7 +2238,6 @@ class ApproovService {
     _initialConfig = null;
     _futureInitialization = null;
     _serviceMutator = ApproovServiceMutator.DEFAULT;
-    _proceedOnNetworkFail = false;
     _useApproovStatusIfNoToken = false;
     _bindingHeader = null;
     _substitutionHeaders = {};
