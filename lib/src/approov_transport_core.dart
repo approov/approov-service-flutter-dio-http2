@@ -14,7 +14,9 @@ enum ApproovBodySigningPolicy {
   /// limit are replayed, but exposed to the core as streaming.
   bufferUpToLimit,
 
-  /// Reject any streaming body before Approov request preparation.
+  /// Buffer the body up to the adapter's signing limit, as [bufferUpToLimit]
+  /// does. A body over the limit is rejected before Approov request
+  /// preparation.
   failIfBodyDigestRequiredAndStreaming,
 }
 
