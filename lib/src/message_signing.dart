@@ -748,3 +748,84 @@ Uint8List? es256DerToRaw(Uint8List der) {
   if (offset != der.length) return null;
   return raw;
 }
+
+/// The level to log a missing signature line at.
+enum ApproovMissingSignatureLogLevel { debug, warning, error }
+
+/// A missing signature line to log, with the level to log it at.
+class ApproovMissingSignatureLogLine {
+  /// Creates a log line.
+  ///
+  /// @param level is the level to log the line at
+  /// @param message is the text to log
+  const ApproovMissingSignatureLogLine(this.level, this.message);
+
+  final ApproovMissingSignatureLogLevel level;
+  final String message;
+}
+
+/// Decides how to log a signature that cannot be produced. Each kind is logged at a visible level once per
+/// isolate, and at debug level after that: a missing install signature and a missing account signature as a
+/// warning, and a request sent unsigned because no signature was produced as an error. This class does not
+/// log anything itself.
+class ApproovMissingSignatureLog {
+  // true once a missing install signature, a missing account signature, and a request left unsigned for want
+  // of any signature have been logged at a visible level
+  static bool _installMissingLogged = false;
+  static bool _accountMissingLogged = false;
+  static bool _unsignedLogged = false;
+
+  /// Gets the lines to log for the signatures of a request that could not be produced.
+  ///
+  /// @param missing is the reason each signature is missing, keyed by signature identifier in signing order
+  /// @param signed is true if at least one signature was produced, so the request is signed
+  /// @return the lines to log, which is empty if nothing is to be logged
+  static List<ApproovMissingSignatureLogLine> linesFor(
+      Map<String, String> missing,
+      {required bool signed}) {
+    // no signature at all leaves the request unsigned, logged as one line with every reason
+    if (!signed) {
+      final line = StringBuffer(
+          'Message signing: no signature produced, proceeding unsigned');
+      missing.forEach((sigId, reason) {
+        line.write(': $sigId signature $reason');
+      });
+      final level = _unsignedLogged
+          ? ApproovMissingSignatureLogLevel.debug
+          : ApproovMissingSignatureLogLevel.error;
+      _unsignedLogged = true;
+      return <ApproovMissingSignatureLogLine>[
+        ApproovMissingSignatureLogLine(level, line.toString())
+      ];
+    }
+
+    // each signature that is missing from a signed request is logged on its own line
+    final lines = <ApproovMissingSignatureLogLine>[];
+    missing.forEach((sigId, reason) {
+      final message =
+          'Message signing: $sigId signature $reason, signed without it';
+      final bool logged;
+      if (sigId == ApproovMessageSigning.sigIdInstall) {
+        logged = _installMissingLogged;
+        _installMissingLogged = true;
+      } else {
+        logged = _accountMissingLogged;
+        _accountMissingLogged = true;
+      }
+      lines.add(ApproovMissingSignatureLogLine(
+          logged
+              ? ApproovMissingSignatureLogLevel.debug
+              : ApproovMissingSignatureLogLevel.warning,
+          message));
+    });
+    return lines;
+  }
+
+  /// Clears the once per isolate flags, so that the next missing signature is logged at a visible level
+  /// again. This is for tests only.
+  static void resetForTesting() {
+    _installMissingLogged = false;
+    _accountMissingLogged = false;
+    _unsignedLogged = false;
+  }
+}
