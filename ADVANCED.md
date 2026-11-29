@@ -323,5 +323,6 @@ Dio over HTTP/2 cannot do all that the OkHttp package does:
 * Pins are checked for each connection, not for each request (see [Connection validation](#connection-validation)).
 * A 307 or 308 redirect with a streaming body over the buffer limit cannot be sent again.
 * A body over `maxBodyBytesForSigning`, or any streaming body with `skipDigestForStreamingBodies`, has no `content-digest`. If the digest is required, the request fails (see [Signing failures](#signing-failures)).
+* The package does not support WebSockets, because Dio cannot carry a WebSocket.
 
 This package is separate from `approov_service_flutter_httpclient`. Use one of the two packages in an app, not both.
