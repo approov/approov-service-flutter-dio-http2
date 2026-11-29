@@ -1,5 +1,4 @@
 import 'dart:convert';
-import 'dart:typed_data';
 
 import 'package:approov_service_flutter_dio_http2/approov_service_flutter_dio_http2.dart';
 import 'package:flutter/services.dart';

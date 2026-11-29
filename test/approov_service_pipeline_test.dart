@@ -462,6 +462,28 @@ void main() {
     });
   });
 
+  group('getLastARC', () {
+    test('returns the ARC of the last fetch without a fetch of its own',
+        () async {
+      expect(await ApproovService.getLastARC(), '');
+      await ApproovService.initialize('config');
+      expect(await ApproovService.getLastARC(), '');
+      platform.tokenFor = (url) =>
+          {'TokenFetchStatus': 'SUCCESS', 'Token': 't', 'ARC': 'ARC1'};
+      await ApproovService.prepareTransportRequest(
+          transportRequest('https://api.example.com/p'));
+      final events = List<String>.from(platform.events);
+      expect(await ApproovService.getLastARC(), 'ARC1');
+      expect(platform.events, events);
+
+      platform.tokenFor = (url) =>
+          {'TokenFetchStatus': 'UNKNOWN_URL', 'Token': ''};
+      await ApproovService.prepareTransportRequest(
+          transportRequest('https://other.example.com/p'));
+      expect(await ApproovService.getLastARC(), '');
+    });
+  });
+
   group('token binding', () {
     setUp(() async {
       await ApproovService.initialize('config');
