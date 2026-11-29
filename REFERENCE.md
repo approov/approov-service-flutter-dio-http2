@@ -12,7 +12,7 @@ Each method that calls the Approov SDK waits for any `initialize` in progress. B
 
 The exceptions:
 
-* `ApproovException` has a description in `cause`.
+* `ApproovException` has a description in `cause`, and in `error` the exception that caused it, if there is one.
 * `ApproovNetworkException`, a subclass, means a network problem (`NO_NETWORK`, `POOR_NETWORK` or `MITM_DETECTED`). Your app can let the user try again.
 * `ApproovRejectionException`, a subclass, means the app failed attestation. `arc` holds the [Attestation Response Code](https://docs.approov.io/app-integration/frontend/attestation/#attestation-response-code) and `rejectionReasons` the rejection reasons, if your account turns them on.
 
@@ -443,7 +443,7 @@ Builds the signature parameters for each request. Each setter returns the factor
 
 ### RequiredBodyDigestException, UnsupportedSignatureAlgorithmException
 
-`StateError` subclasses. They are the only signing failures that fail a request. The first is for a required body digest that cannot be calculated. The second is for a signature algorithm that the package does not support.
+`StateError` subclasses. They are the only signing failures that fail a request. The request fails with an `ApproovException` whose `error` is one of them. The first is for a required body digest that cannot be calculated. The second is for a signature algorithm that the package does not support.
 
 ### Other signing classes
 

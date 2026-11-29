@@ -131,7 +131,7 @@ The package calculates `content-digest` from the request body. The adapter optio
 * `skipDigestForStreamingBodies`: a streaming body never has a digest.
 * `failIfBodyDigestRequiredAndStreaming`: the adapter buffers up to the limit. A body over the limit fails the request.
 
-To make the digest required, call `setBodyDigestConfig("sha-256", required: true)` on the factory. A request whose digest the package cannot calculate then fails with `RequiredBodyDigestException`.
+To make the digest required, call `setBodyDigestConfig("sha-256", required: true)` on the factory. A request whose digest the package cannot calculate then fails (see [Signing failures](#signing-failures)).
 
 ### Signing failures
 
@@ -139,6 +139,8 @@ Only two signing failures fail a request:
 
 * `RequiredBodyDigestException`: a required body digest cannot be calculated.
 * `UnsupportedSignatureAlgorithmException`: a factory sets an algorithm that the package does not support.
+
+Dio gives your app a `DioException` whose `error` is an `ApproovException`. The `error` of that `ApproovException` is the `RequiredBodyDigestException` or `UnsupportedSignatureAlgorithmException`.
 
 For each other failure, the package leaves out the signature that it cannot produce. The request goes ahead with the other signature, or unsigned. The package logs a missing install or account signature as a warning, and a request sent unsigned as an error. It logs each of these once per isolate, and later ones at debug level.
 
@@ -319,6 +321,6 @@ Dio over HTTP/2 cannot do all that the OkHttp package does:
 
 * Pins are checked for each connection, not for each request (see [Connection validation](#connection-validation)).
 * A 307 or 308 redirect with a streaming body over the buffer limit cannot be sent again.
-* A body over `maxBodyBytesForSigning`, or any streaming body with `skipDigestForStreamingBodies`, has no `content-digest`. If the digest is required, the request fails with `RequiredBodyDigestException`.
+* A body over `maxBodyBytesForSigning`, or any streaming body with `skipDigestForStreamingBodies`, has no `content-digest`. If the digest is required, the request fails (see [Signing failures](#signing-failures)).
 
 This package is separate from `approov_service_flutter_httpclient`. Use one of the two packages in an app, not both.
