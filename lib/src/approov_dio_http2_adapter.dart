@@ -24,8 +24,9 @@ class ApproovDioHttp2Adapter implements HttpClientAdapter {
     this.maxBodyBytesForSigning = 1024 * 1024,
     Duration idleTimeout = const Duration(seconds: 15),
     Duration handshakeTimeout = const Duration(seconds: 15),
-    HttpClientAdapter? http2Adapter,
-    HttpClientAdapter? http1FallbackAdapter,
+    // an inner adapter given here is used as it is and gets no pinning
+    @visibleForTesting HttpClientAdapter? http2Adapter,
+    @visibleForTesting HttpClientAdapter? http1FallbackAdapter,
     @visibleForTesting
     ConnectionManager Function(
       void Function(Uri uri, ClientSetting setting) onClientCreate,
