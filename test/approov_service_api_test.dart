@@ -1,3 +1,5 @@
+import 'dart:io';
+
 import 'package:approov_service_flutter_dio_http2/approov_service_flutter_dio_http2.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -60,6 +62,23 @@ void main() {
 
   List<MethodCall> callsTo(String method) =>
       fgCalls.where((call) => call.method == method).toList();
+
+  group('service layer version', () {
+    test('serviceLayerVersion matches pubspec.yaml', () {
+      final pubspec = File('pubspec.yaml').readAsStringSync();
+      final version =
+          RegExp(r'^version:\s*(\S+)', multiLine: true).firstMatch(pubspec)!;
+      expect(ApproovService.serviceLayerVersion, version.group(1));
+    });
+
+    test('initialize reports the versioned user property', () async {
+      await ApproovService.initialize('config');
+      expect(callsTo('setUserProperty').single.arguments, {
+        'property':
+            'approov-service-flutter-dio-http2/${ApproovService.serviceLayerVersion}'
+      });
+    });
+  });
 
   group('token and trace headers', () {
     test('setTokenHeader sets header and prefix', () {

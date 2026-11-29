@@ -113,6 +113,13 @@ class ApproovService {
   // logging tag
   static const String TAG = "ApproovService";
 
+  /// Version of this service layer, reported to the Approov SDK as a user property at initialization. Keep this the
+  /// same as the version in pubspec.yaml.
+  static const String serviceLayerVersion = "3.7.0";
+
+  // the user property reported to the Approov SDK at initialization
+  static const String _userProperty = "approov-service-flutter-dio-http2/$serviceLayerVersion";
+
   // foreground channel for communicating with the platform specific layers (used by the root isolate) - this is
   // used in all cases where the operation is not expected to block for an extended period and also from the root
   // isolate where a callback may be received
@@ -565,7 +572,7 @@ class ApproovService {
             await _invokeBgMethod('initialize', arguments);
 
             arguments = <String, dynamic>{
-              "property": "approov-service-flutter-dio-http2",
+              "property": _userProperty,
             };
             await _invokeFgMethod('setUserProperty', arguments);
 
@@ -599,7 +606,7 @@ class ApproovService {
           await _invokeBgMethod('initialize', arguments);
 
           arguments = <String, dynamic>{
-            "property": "approov-service-flutter-dio-http2",
+            "property": _userProperty,
           };
           await _invokeFgMethod('setUserProperty', arguments);
 
