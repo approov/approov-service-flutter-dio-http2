@@ -10,6 +10,7 @@ import 'approov_dio_request_mapper.dart';
 import 'approov_dio_transport_core.dart';
 import 'approov_http2_pinning_cache.dart';
 import 'approov_transport_core.dart';
+import 'request_mutator.dart';
 
 class ApproovDioHttp2Adapter implements HttpClientAdapter {
   ApproovDioHttp2Adapter({
@@ -133,8 +134,16 @@ class ApproovDioHttp2Adapter implements HttpClientAdapter {
     var remainingRedirects = options.maxRedirects;
     final redirects = <RedirectRecord>[];
 
+    // the mutator that processed the first hop also processes every redirect hop
+    ApproovServiceMutator? firstHopMutator;
+
     while (true) {
-      final attempt = await _prepareAttempt(options, requestStream);
+      final attempt = await _prepareAttempt(
+        options,
+        requestStream,
+        redirects.isEmpty ? null : firstHopMutator,
+      );
+      if (redirects.isEmpty) firstHopMutator = attempt.mutator;
       ResponseBody response;
       try {
         response = await _http2Adapter.fetch(
@@ -189,12 +198,14 @@ class ApproovDioHttp2Adapter implements HttpClientAdapter {
   Future<_PreparedAttempt> _prepareAttempt(
     RequestOptions options,
     Stream<Uint8List>? requestStream,
+    ApproovServiceMutator? mutator,
   ) async {
     final mapped = await ApproovDioRequestMapper.fromDio(
       options,
       requestStream,
       maxBodyBytesForSigning: maxBodyBytesForSigning,
       bodySigningPolicy: _bodySigningPolicy,
+      mutator: mutator,
     );
     final prepared = await _core.prepareTransportRequest(mapped.request);
     final pinning = await _pinningCache.prepare(
@@ -236,6 +247,7 @@ class ApproovDioHttp2Adapter implements HttpClientAdapter {
           prepared.bodyBytes != null ||
           prepared.bodyStream != null,
       replayableBodyBytes: mapped.replayableBodyBytes ?? prepared.bodyBytes,
+      mutator: prepared.mutator,
     );
   }
 
@@ -379,12 +391,14 @@ class _PreparedAttempt {
     required this.requestStream,
     required this.hasRequestBody,
     required this.replayableBodyBytes,
+    required this.mutator,
   });
 
   final RequestOptions options;
   final Stream<Uint8List>? requestStream;
   final bool hasRequestBody;
   final Uint8List? replayableBodyBytes;
+  final ApproovServiceMutator? mutator;
 }
 
 class _RedirectedRequest {

@@ -168,6 +168,54 @@ void main() {
     }
   });
 
+  test('redirect hops carry the first hop mutator and no Approov headers',
+      () async {
+    final mutator = ApproovServiceMutator();
+    final core = _FakeCore(
+      prepare: (request) => ApproovPreparedRequest.fromRequest(
+        ApproovTransportRequest(
+          method: request.method,
+          uri: request.uri,
+          headers: {
+            ...request.headers,
+            'Approov-Token': ['token-${request.uri.path}'],
+          },
+          bodyBytes: request.bodyBytes,
+          bodyIsStreaming: request.bodyIsStreaming,
+          mutator: request.mutator,
+        ),
+        mutator: request.mutator ?? mutator,
+      ),
+    );
+    final http2 = _RecordingAdapter([
+      ResponseBody.fromString('', 302, headers: {
+        'location': ['/two'],
+      }),
+      ResponseBody.fromString('', 302, headers: {
+        'location': ['https://other.example.com/three'],
+      }),
+      ResponseBody.fromString('done', 200),
+    ]);
+    final adapter = ApproovDioHttp2Adapter(
+      core: core,
+      http2Adapter: http2,
+    );
+
+    await adapter.fetch(
+      _options('GET', 'https://api.example.com/one', headers: {'X-App': '1'}),
+      null,
+      null,
+    );
+
+    expect(core.requests.map((request) => request.mutator),
+        [isNull, same(mutator), same(mutator)]);
+    for (final request in core.requests) {
+      expect(request.headers.keys, ['X-App']);
+    }
+    expect(http2.requests.map((request) => request.headers['approov-token']),
+        ['token-/one', 'token-/two', 'token-/three']);
+  });
+
   test('303 redirect rewrites method to GET and drops body', () async {
     final core = _FakeCore();
     final http2 = _RecordingAdapter([

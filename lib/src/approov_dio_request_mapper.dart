@@ -4,6 +4,7 @@ import 'dart:typed_data';
 import 'package:dio/dio.dart';
 
 import 'approov_transport_core.dart';
+import 'request_mutator.dart';
 
 class ApproovMappedDioRequest {
   const ApproovMappedDioRequest({
@@ -25,6 +26,7 @@ class ApproovDioRequestMapper {
     Stream<Uint8List>? requestStream, {
     required int maxBodyBytesForSigning,
     required ApproovBodySigningPolicy bodySigningPolicy,
+    ApproovServiceMutator? mutator,
   }) async {
     final headers = headersFromDio(options.headers);
 
@@ -36,6 +38,7 @@ class ApproovDioRequestMapper {
           headers: headers,
           bodyBytes: null,
           bodyIsStreaming: false,
+          mutator: mutator,
         ),
         requestStream: null,
         replayableBodyBytes: null,
@@ -51,6 +54,7 @@ class ApproovDioRequestMapper {
             headers: headers,
             bodyBytes: null,
             bodyIsStreaming: true,
+            mutator: mutator,
           ),
           requestStream: requestStream,
           replayableBodyBytes: null,
@@ -78,6 +82,7 @@ class ApproovDioRequestMapper {
                 headers: headers,
                 bodyBytes: null,
                 bodyIsStreaming: true,
+                mutator: mutator,
               ),
               requestStream: _streamFromBufferedPrefixAndIterator(
                 chunks,
@@ -100,6 +105,7 @@ class ApproovDioRequestMapper {
             headers: headers,
             bodyBytes: bodyBytes,
             bodyIsStreaming: false,
+            mutator: mutator,
           ),
           requestStream: Stream<Uint8List>.fromIterable(chunks),
           replayableBodyBytes: bodyBytes,
