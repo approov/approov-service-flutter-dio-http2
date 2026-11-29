@@ -815,10 +815,10 @@ class ApproovService {
   }
 
   /// Enables automatic message signing for outgoing requests. The Approov SDK provides the signing key after a
-  /// successful attestation and the resulting signature is attached to each protected request via the standard
-  /// `Signature` and `Signature-Input` headers as defined by the HTTP Message Signatures specification. Provide
-  /// a [defaultFactory] to control which components are included in the canonical representation, or optionally
-  /// override the configuration for specific hosts via [hostFactories].
+  /// successful attestation and the resulting signature is attached to each request carrying a valid Approov
+  /// token via the standard `Signature` and `Signature-Input` headers as defined by the HTTP Message Signatures
+  /// specification. Provide a [defaultFactory] to control which components are included in the canonical
+  /// representation, or optionally override the configuration for specific hosts via [hostFactories].
   static void enableMessageSigning({
     SignatureParametersFactory? defaultFactory,
     Map<String, SignatureParametersFactory>? hostFactories,
@@ -2032,15 +2032,20 @@ class ApproovService {
     await _callMutator("handleInterceptorProcessedRequest", decisions,
         (mutator) => mutator.handleInterceptorProcessedRequest(request, requestMutations));
 
-    // the request is then signed if it carries the token header, by a signer installed as the mutator or otherwise
-    // by any set with enableMessageSigning
+    // the request is then signed if it carries a valid token, by a signer installed as the mutator or otherwise by
+    // any set with enableMessageSigning; a token header that holds an empty token or a status is not signed, as
+    // both signatures depend on the token
     final signing = (decisions is ApproovDefaultMessageSigning) ? decisions._signing : _messageSigning;
     if ((signing != null) && (requestMutations.tokenHeaderKey != null)) {
-      await _signRequest(request, pendingBodyBytes, requestMutations, signing);
+      if (tokenProtected && fetchResult.token.isNotEmpty) {
+        await _signRequest(request, pendingBodyBytes, requestMutations, signing);
+      } else {
+        Log.d("$TAG: Message signing: token fetch for $host: ${status.name} with no token, not signed");
+      }
     }
   }
 
-  /// Signs a request that carries the Approov token header with the signatures configured for its host. Only a
+  /// Signs a request that carries a valid Approov token with the signatures configured for its host. Only a
   /// required body digest that cannot be made and an unsupported signature algorithm fail the request. Any other
   /// failure is logged and the request is sent unsigned, without any header that signing adds.
   ///
@@ -2585,8 +2590,8 @@ class ApproovService {
   }
 }
 
-// ApproovDefaultMessageSigning is a service mutator that adds HTTP message signatures to the requests that carry the
-// Approov token header. Install it with ApproovService.setServiceMutator.
+// ApproovDefaultMessageSigning is a service mutator that adds HTTP message signatures to the requests that carry a
+// valid Approov token. Install it with ApproovService.setServiceMutator.
 class ApproovDefaultMessageSigning extends ApproovServiceMutator {
   /// Constructs a message signing service mutator with no factory, so that nothing is signed until a default factory
   /// or a host factory is set. It makes the ApproovServiceMutator.CLOSE_FAILURE decisions.
@@ -2596,10 +2601,11 @@ class ApproovDefaultMessageSigning extends ApproovServiceMutator {
   ApproovDefaultMessageSigning._withDecisions(ApproovServiceMutator decisions) : _decisions = decisions;
 
   /// Gets a new message signing service mutator that adds both the install and the account signature to every
-  /// request carrying the Approov token header, and makes the decisions of the given mutator, such as
+  /// request carrying a valid Approov token, and makes the decisions of the given mutator, such as
   /// ApproovServiceMutator.CLOSE_FAILURE, ApproovServiceMutator.ALWAYS_PROCEED or your own. Every decision hook calls
   /// the hook of that mutator. The processed request hook of that mutator is called before the request is signed,
-  /// so that the signature covers any change it makes. A signature that cannot be produced is left out and the
+  /// so that the signature covers any change it makes. A request whose token header holds an empty token or a
+  /// status, after a token fetch that did not give a token, is sent unsigned. A signature that cannot be produced is left out and the
   /// request goes ahead with the other one, or unsigned. Install it with ApproovService.setServiceMutator.
   ///
   /// @param decisions is the mutator whose decisions are to be made, or null for ApproovServiceMutator.CLOSE_FAILURE

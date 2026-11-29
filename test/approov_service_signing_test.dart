@@ -183,7 +183,11 @@ void main() {
     expect(signingLogs(), isEmpty);
   });
 
-  test('combined with ALWAYS_PROCEED signs a request whose token fetch failed',
+  // the signing log lines above debug level
+  List<String> visibleSigningLogs() =>
+      signingLogs().where((line) => !line.startsWith('debug: ')).toList();
+
+  test('combined with ALWAYS_PROCEED does not sign a failed token fetch',
       () async {
     platform.tokenFor = (url) => {'TokenFetchStatus': 'NO_NETWORK'};
     ApproovService.setServiceMutator(
@@ -191,8 +195,59 @@ void main() {
     final prepared = await ApproovService.prepareTransportRequest(
         transportRequest('https://api.example.com/p'));
     expect(header(prepared, 'Approov-Token'), '');
-    expect(header(prepared, 'Signature'), startsWith('install=:'));
-    expect(header(prepared, 'Signature'), contains(', account=:'));
+    expect(header(prepared, 'Signature'), isNull);
+    expect(header(prepared, 'Signature-Input'), isNull);
+    expect(header(prepared, 'Content-Digest'), isNull);
+    expect(signing.events, isEmpty);
+    expect(visibleSigningLogs(), isEmpty);
+  });
+
+  test('a status in the token header is not signed', () async {
+    platform.tokenFor = (url) => {'TokenFetchStatus': 'NO_NETWORK'};
+    ApproovService.setUseApproovStatusIfNoToken(true);
+    ApproovService.setServiceMutator(
+        ApproovDefaultMessageSigning.combined(ApproovServiceMutator.ALWAYS_PROCEED));
+    final prepared = await ApproovService.prepareTransportRequest(
+        transportRequest('https://api.example.com/p'));
+    expect(header(prepared, 'Approov-Token'), 'NO_NETWORK');
+    expect(header(prepared, 'Signature'), isNull);
+    expect(signing.events, isEmpty);
+    expect(visibleSigningLogs(), isEmpty);
+  });
+
+  test('NO_APPROOV_SERVICE with an empty token is not signed', () async {
+    platform.tokenFor = (url) =>
+        {'TokenFetchStatus': 'NO_APPROOV_SERVICE', 'Token': '', 'TraceID': ''};
+    ApproovService.setServiceMutator(ApproovDefaultMessageSigning.combined());
+    final prepared = await ApproovService.prepareTransportRequest(
+        transportRequest('https://api.example.com/p'));
+    expect(header(prepared, 'Approov-Token'), '');
+    expect(header(prepared, 'Signature'), isNull);
+    expect(signing.events, isEmpty);
+    expect(visibleSigningLogs(), isEmpty);
+  });
+
+  test('SUCCESS with an empty token is not signed', () async {
+    platform.tokenFor = (url) => {'TokenFetchStatus': 'SUCCESS', 'Token': ''};
+    ApproovService.setServiceMutator(ApproovDefaultMessageSigning.combined());
+    final prepared = await ApproovService.prepareTransportRequest(
+        transportRequest('https://api.example.com/p'));
+    expect(header(prepared, 'Approov-Token'), '');
+    expect(header(prepared, 'Signature'), isNull);
+    expect(signing.events, isEmpty);
+    expect(visibleSigningLogs(), isEmpty);
+  });
+
+  test('enableMessageSigning does not sign a failed token fetch', () async {
+    platform.tokenFor = (url) => {'TokenFetchStatus': 'NO_NETWORK'};
+    ApproovService.setServiceMutator(ApproovServiceMutator.ALWAYS_PROCEED);
+    ApproovService.enableMessageSigning();
+    final prepared = await ApproovService.prepareTransportRequest(
+        transportRequest('https://api.example.com/p'));
+    expect(header(prepared, 'Approov-Token'), '');
+    expect(header(prepared, 'Signature'), isNull);
+    expect(signing.events, isEmpty);
+    expect(visibleSigningLogs(), isEmpty);
   });
 
   test('combined aborts a failed token fetch with CLOSE_FAILURE', () async {
