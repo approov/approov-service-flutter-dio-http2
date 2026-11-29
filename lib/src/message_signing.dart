@@ -492,13 +492,13 @@ class ApproovSigningContext {
         case '@scheme':
           return uri.scheme;
         case '@target-uri':
-          return uri.toString();
+          return _targetUri();
         case '@request-target':
           return _requestTarget();
         case '@path':
           return uri.path.isEmpty ? '/' : uri.path;
         case '@query':
-          return uri.hasQuery ? uri.query : '';
+          return '?${uri.query}';
         case '@query-param':
           final paramValue = component.parameters.asMap()['name'];
           if (paramValue == null) {
@@ -544,14 +544,32 @@ class ApproovSigningContext {
     return headerValue;
   }
 
-  /// Returns the authority component normalized per HTTP request rules.
+  /// Gets the @authority derived component, which is the lowercase host, in brackets for an IPv6 address,
+  /// followed by the port only if it is not the default port of the scheme.
+  ///
+  /// @return the authority of the request
   String _authority() {
-    if ((uri.scheme == 'http' && uri.port == 80) ||
-        (uri.scheme == 'https' && uri.port == 443) ||
+    final host = uri.host.toLowerCase();
+    final authority = host.contains(':') ? '[$host]' : host;
+    if (((uri.scheme == 'http') && (uri.port == 80)) ||
+        ((uri.scheme == 'https') && (uri.port == 443)) ||
         (uri.port == 0)) {
-      return uri.host;
+      return authority;
     }
-    return '${uri.host}:${uri.port}';
+    return '$authority:${uri.port}';
+  }
+
+  /// Gets the @target-uri derived component, which is the URI as it is sent: without the fragment, without
+  /// an explicit default port and with "/" as an empty path. Note that Dart's Uri already leaves out the
+  /// default port of the scheme.
+  ///
+  /// @return the target URI of the request
+  String _targetUri() {
+    var target = uri.removeFragment();
+    if (target.hasAuthority && target.path.isEmpty) {
+      target = target.replace(path: '/');
+    }
+    return target.toString();
   }
 
   /// Builds the request-target pseudo-component used by HTTP signatures.
