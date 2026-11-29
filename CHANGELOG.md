@@ -30,6 +30,7 @@ Entries marked **Breaking** need a source change. See [Upgrading from 3.5.x](REA
 - A failed token fetch only affects requests to your Approov API domains. Requests to other hosts are sent unchanged.
 - `NO_APPROOV_SERVICE` sends an empty token header. The trace ID header is sent whenever the SDK gives a trace ID, also an empty one.
 - `setUseApproovStatusIfNoToken(true)` puts the status in the token header for each failure that goes ahead.
+- A request that is not `https`, such as one with status `BAD_URL`, goes out unchanged when it goes ahead. It has no token header, trace header, secure string or signature.
 - Secure strings are substituted only over `https`, with token fetch status `SUCCESS` or `UNPROTECTED_URL`.
 - Query parameters are substituted only for your API domains and never on a redirect. Only the value of the parameter changes.
 - Substitution header names match without regard to case. Using one header for both token binding and substitution throws `ArgumentError`.

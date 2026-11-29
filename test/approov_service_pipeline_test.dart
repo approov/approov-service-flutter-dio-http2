@@ -316,6 +316,41 @@ void main() {
       expect(header(prepared, 'Approov-Token'), '');
     });
 
+    test('a BAD_URL request that proceeds is sent as the app wrote it',
+        () async {
+      ApproovService.setServiceMutator(ApproovServiceMutator.ALWAYS_PROCEED);
+      ApproovService.addSubstitutionQueryParam('api_key');
+      ApproovService.addSubstitutionHeader('api-key', null);
+      platform.tokenFor =
+          (url) => {'TokenFetchStatus': 'BAD_URL', 'Token': '', 'TraceID': 't'};
+      platform.secureStrings = {
+        'k1': {'TokenFetchStatus': 'SUCCESS', 'SecureString': 'S1'},
+      };
+      const url = 'http://api.example.com/p?api_key=k1';
+      final appHeaders = {
+        'api-key': ['k1'],
+        'x-app': ['v'],
+      };
+      for (final useStatus in [false, true]) {
+        ApproovService.setUseApproovStatusIfNoToken(useStatus);
+        final prepared = await ApproovService.prepareTransportRequest(
+            transportRequest(url, headers: appHeaders));
+        expect(prepared.uri.toString(), url, reason: 'status $useStatus');
+        expect(prepared.headers, appHeaders, reason: 'status $useStatus');
+      }
+      expect(platform.events, isNot(contains('secure:k1')));
+    });
+
+    test('a BAD_URL request fails under CLOSE_FAILURE', () async {
+      platform.tokenFor =
+          (url) => {'TokenFetchStatus': 'BAD_URL', 'Token': '', 'TraceID': 't'};
+      await expectLater(
+          ApproovService.prepareTransportRequest(
+              transportRequest('http://api.example.com/p')),
+          throwsA(isA<ApproovException>().having((e) => e.cause, 'cause',
+              'Approov token fetch for http://api.example.com/p: BAD_URL')));
+    });
+
     test('the processed hook is not called for an untouched request',
         () async {
       platform.tokenFor = (url) => {'TokenFetchStatus': 'UNKNOWN_URL'};

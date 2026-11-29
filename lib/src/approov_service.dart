@@ -1818,18 +1818,6 @@ class ApproovService {
     }
   }
 
-  /// Logs a placeholder left in place, as a warning for a configuration problem or at debug level otherwise.
-  ///
-  /// @param warn is true to log a warning
-  /// @param message is the message to log
-  static void _logPlaceholderLeft(bool warn, String message) {
-    if (warn) {
-      Log.w("$TAG: $message");
-    } else {
-      Log.d("$TAG: $message");
-    }
-  }
-
   /// Substitutes secure strings into the values of the query parameters registered for substitution. Every
   /// occurrence of a parameter is looked up as its own key and only its value changes, so the rest of the query is
   /// kept exactly as it is. A failed fetch writes the status name in place of the value, except for UNKNOWN_KEY
@@ -1838,12 +1826,11 @@ class ApproovService {
   /// @param uri is the request URI
   /// @param mutator is the mutator making the substitution decisions
   /// @param noSecureStrings is the reason the request may not receive secure strings, or null if it may
-  /// @param warn is true if a placeholder left for that reason is logged as a warning
   /// @param requestMutations records the substituted query parameters
   /// @return the URI with the substitutions made
   /// @throws ApproovException if the SDK or a mutator hook fails
   static Future<Uri> _substituteQueryParams(Uri uri, ApproovServiceMutator mutator, String? noSecureStrings,
-      bool warn, ApproovRequestMutations requestMutations) async {
+      ApproovRequestMutations requestMutations) async {
     if (!uri.hasQuery || _substitutionQueryParams.isEmpty) return uri;
     final requestUrl = uri.toString();
 
@@ -1858,8 +1845,7 @@ class ApproovService {
         final match = pattern.allMatches(query, from).firstOrNull;
         if (match == null) break;
         if (noSecureStrings != null) {
-          _logPlaceholderLeft(warn,
-              "Secure string not substituted in query parameter $queryKey: $noSecureStrings, placeholder left");
+          Log.d("$TAG: Secure string not substituted in query parameter $queryKey: $noSecureStrings, placeholder left");
           break;
         }
 
@@ -1905,8 +1891,8 @@ class ApproovService {
   /// Adds Approov protection to a request, as its token fetch status allows: on a token-protected API (SUCCESS) the
   /// token and trace headers, the secure strings and any message signature; on a secrets-only API (UNPROTECTED_URL)
   /// the secure strings only; and on a failure status that the service mutator lets proceed, the token header with
-  /// an empty token or the status and any trace header. A failure for a host that is not an Approov API domain sends
-  /// the request untouched. Secure strings are only substituted over https.
+  /// an empty token or the status and any trace header. A failure for a host that is not an Approov API domain, and a
+  /// request that is not https or has the BAD_URL status, sends the request untouched.
   ///
   /// @param request is the HttpClientRequest to which Approov is being added
   /// @param pendingBodyBytes holds any buffered body bytes available before the request is sent, or null for streaming
@@ -1967,6 +1953,11 @@ class ApproovService {
       // a host not added to Approov has nothing added or substituted, whatever the mutator decided
       return;
     }
+    if ((status == ApproovTokenFetchStatus.BAD_URL) || (requestUri.scheme != "https")) {
+      // a request that is not https goes out as the app wrote it, with no Approov header, secure string or signature
+      Log.w("$TAG: Approov token fetch for $host: ${status.name}, request not https, proceeding untouched");
+      return;
+    }
     if (failure && !proceedWithHeaders) {
       Log.d("$TAG: Approov token fetch for $host: ${status.name}, proceeding with no Approov header");
       return;
@@ -1992,14 +1983,8 @@ class ApproovService {
       }
     }
 
-    // a secure string is only substituted on a token-protected or secrets-only API over https
-    String? noSecureStrings;
-    if (requestUri.scheme != "https") {
-      noSecureStrings = "request is not https";
-    } else if (!tokenProtected && !secretsOnly) {
-      noSecureStrings = "token fetch status ${status.name}";
-    }
-    final warn = (requestUri.scheme != "https") || (status == ApproovTokenFetchStatus.BAD_URL);
+    // a secure string is only substituted on a token-protected or secrets-only API
+    final String? noSecureStrings = (tokenProtected || secretsOnly) ? null : "token fetch status ${status.name}";
 
     // we now deal with any header substitutions, which may require further fetches but these should be using cached
     // results; a failed fetch puts its status in place of the placeholder
@@ -2009,7 +1994,7 @@ class ApproovService {
       String? value = request.headers.value(header);
       if ((value == null) || !value.startsWith(prefix) || (value.length <= prefix.length)) continue;
       if (noSecureStrings != null) {
-        _logPlaceholderLeft(warn, "Secure string not substituted in header $header: $noSecureStrings, placeholder left");
+        Log.d("$TAG: Secure string not substituted in header $header: $noSecureStrings, placeholder left");
         continue;
       }
       final secureStringFetchResult = await _fetchSecureStringForRequest(value.substring(prefix.length), requestUrl);
@@ -2038,7 +2023,7 @@ class ApproovService {
     // we now deal with any query parameter substitutions, except for a redirect target whose query is the server's
     if (replaceUri != null) {
       final substitutedUri =
-          await _substituteQueryParams(requestUri, decisions, noSecureStrings, warn, requestMutations);
+          await _substituteQueryParams(requestUri, decisions, noSecureStrings, requestMutations);
       if (!identical(substitutedUri, requestUri)) replaceUri(substitutedUri);
     }
 
