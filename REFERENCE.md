@@ -1,154 +1,450 @@
 # Reference
 
-This document describes the public contract for the Approov Service for Flutter Dio HTTP/2 integration.
+This page lists the public API of the package. To use it, import:
 
-## `ApproovService`
-
-The core singleton class managing SDK configuration and state.
-
-### Lifecycle and State
-
-#### `Future<void> initialize(String config, [String? comment])`
-Initializes the Approov SDK with the configuration string. A comment can optionally be specified (e.g. for developer options).
 ```dart
-await ApproovService.initialize("<your-config-string>");
+import 'package:approov_service_flutter_dio_http2/approov_service_flutter_dio_http2.dart';
 ```
 
-#### `void setLoggingLevel(ApproovLogLevel level)`
-Sets the service-layer logging level. Possible levels are:
-- `ApproovLogLevel.OFF`
-- `ApproovLogLevel.ERROR`
-- `ApproovLogLevel.WARNING`
-- `ApproovLogLevel.TRACE`
+All methods of `ApproovService` are static. [ADVANCED.md](ADVANCED.md) tells what the package does with a request.
 
-#### `ApproovLogLevel getLoggingLevel()`
-Returns the currently configured logging level.
+Each method that calls the Approov SDK waits for any `initialize` in progress. Before `initialize`, and in [bypass mode](ADVANCED.md#bypass-initialization), it throws `ApproovException` with the message `<method>: Approov is not enabled`. These methods are `setDevKey`, `precheck`, `getDeviceID`, `setDataHashInToken`, `fetchToken`, `getMessageSignature`, `getAccountMessageSignature`, `getInstallMessageSignature`, `setInstallAttributes`, `fetchSecureString` and `fetchCustomJWT`.
 
----
+The exceptions:
 
-### Token and Header Configuration
+* `ApproovException` has a description in `cause`.
+* `ApproovNetworkException`, a subclass, means a network problem (`NO_NETWORK`, `POOR_NETWORK` or `MITM_DETECTED`). Your app can let the user try again.
+* `ApproovRejectionException`, a subclass, means the app failed attestation. `arc` holds the [Attestation Response Code](https://docs.approov.io/app-integration/frontend/attestation/#attestation-response-code) and `rejectionReasons` the rejection reasons, if your account turns them on.
 
-#### `void setApproovHeader(String header, String prefix)`
-Configures the header and prefix used to transmit the Approov token. Default: `Approov-Token` with an empty prefix (`""`).
+When the adapter fails a request, Dio gives your app a `DioException` whose `error` is the exception.
+
+## ApproovService
+
+### Initialization
+
+#### initialize
+
 ```dart
-ApproovService.setApproovHeader("Authorization", "Bearer ");
+static Future<void> initialize(String config, [String? comment])
 ```
 
-#### `void setApproovTraceIDHeader(String? header)`
-Sets the header name to carry the Approov Trace ID. Pass `null` to disable trace header emission. Default: `Approov-TraceID`.
+Initializes the Approov SDK with your account ID (`config`). The optional `comment` goes to the SDK unchanged. Pass `""` as `config` for bypass mode. After protection is on, the package ignores an empty `config`. A `config` that the SDK does not accept throws `ApproovException`. Each `initialize` that succeeds puts back the `DEFAULT` service mutator.
 
-#### `String? getApproovTraceIDHeader()`
-Returns the configured Trace ID header name, or `null` if disabled.
+#### isApproovServiceEnabled
 
-#### `void setBindingHeader(String header)`
-Configures automatic request-header token binding. The service layer reads this header value on outgoing requests, computes its SHA-256 hash, and binds the token payload to it.
+```dart
+static bool isApproovServiceEnabled()
+```
 
-#### `Future<void> setDataHashInToken(String data)`
-Manually sets binding data for subsequent token fetches. Do not mix manual binding with automatic header binding.
+Returns `true` after any `initialize` that succeeded, bypass mode included.
 
-#### `void setUseApproovStatusIfNoToken(bool shouldUse)`
-When enabled, injects the token fetch status as a fallback header value if no token is available and the mutator allows the request to proceed.
+#### isApproovProtectionEnabled
 
----
+```dart
+static bool isApproovProtectionEnabled()
+```
 
-### Request Exclusion and Substitution
+Returns `true` after an `initialize` with an account ID that succeeded. Returns `false` before `initialize` and in bypass mode.
 
-#### `void addExclusionURLRegex(String urlRegex)`
-Registers a regular expression to exclude matching request URLs from Approov token injection, trace headers, message signing, and secret substitutions. Pinning checks are still applied to excluded hosts.
+#### isInitialized, isApproovEnabled
 
-#### `void removeExclusionURLRegex(String urlRegex)`
-Removes a previously registered exclusion regular expression.
+```dart
+static bool isInitialized()
+static bool isApproovEnabled()
+```
 
-#### `void addSubstitutionHeader(String header, String? requiredPrefix)`
-Registers a header name and optional prefix for secure string substitution. The value is extracted, looked up against the secure string cache, and replaced in transit.
+The same as `isApproovServiceEnabled` and `isApproovProtectionEnabled`.
 
-#### `void removeSubstitutionHeader(String header)`
-Removes a registered substitution header.
+#### serviceLayerVersion
 
-#### `void addSubstitutionQueryParam(String key)`
-Registers a query parameter key for secure string substitution.
+```dart
+static const String serviceLayerVersion
+```
 
-#### `void removeSubstitutionQueryParam(String key)`
-Removes a registered query parameter key.
+The version of this package. The package sends `approov-service-flutter-dio-http2/<version>` to the SDK as a user property.
 
----
+### Service mutator
 
-### Attestation and Token Fetch APIs
+#### setServiceMutator
 
-#### `Future<void> precheck()`
-Performs a development-time attestation precheck. Do not call this on every production app launch.
+```dart
+static void setServiceMutator(ApproovServiceMutator? mutator)
+```
 
-#### `Future<String> getDeviceID()`
-Returns the unique Approov device ID for the current app installation.
+Installs a service mutator. `null` puts back `ApproovServiceMutator.DEFAULT`. To install message signing, pass an [ApproovDefaultMessageSigning](#approovdefaultmessagesigning). See [service mutators](ADVANCED.md#service-mutators).
 
-#### `Future<String> getLastARC()`
-Returns the last Attestation Response Code (ARC) received from the Approov cloud.
+#### getServiceMutator
 
-#### `Future<String> fetchToken(String url)`
-Fetches an Approov token for a specific URL host. Returned tokens must never be cached by the caller.
+```dart
+static ApproovServiceMutator getServiceMutator()
+```
 
-#### `Future<String?> fetchSecureString(String key, String? newDef)`
-Fetches, defines, or deletes a secure string for a given key.
+Returns the installed service mutator.
 
-#### `Future<String> fetchCustomJWT(String payload)`
-Fetches a custom JWT token containing the claims defined in the JSON payload string.
+### Headers
 
----
+#### setTokenHeader, getTokenHeader, getTokenPrefix
 
-### Message Signing
+```dart
+static void setTokenHeader(String header, String? prefix)
+static String getTokenHeader()
+static String getTokenPrefix()
+```
 
-#### `void enableMessageSigning({SignatureParametersFactory? defaultFactory, Map<String, SignatureParametersFactory>? hostFactories})`
-Enables automatic message signing for outgoing requests using HTTP Message Signatures.
-- **`defaultFactory`**: Configuration for default signature parameters.
-- **`hostFactories`**: Overrides signature parameters for specific hosts.
+Sets or returns the header that carries the token, and the prefix before the token, such as `"Bearer "`. The default is `Approov-Token` with no prefix. A `null` prefix means no prefix.
 
-#### `void disableMessageSigning()`
-Disables automatic message signing.
+#### setTraceIDHeader, getTraceIDHeader
 
-#### `Future<String> getAccountMessageSignature(String message)`
-Returns a signature using the account message-signing key.
+```dart
+static void setTraceIDHeader(String? header)
+static String? getTraceIDHeader()
+```
 
-#### `Future<String> getInstallMessageSignature(String message)`
-Returns a signature using the install message-signing key.
+Sets or returns the header that carries the trace ID. The default is `Approov-TraceID`. `null` turns the header off.
 
----
+#### setUseApproovStatusIfNoToken, getUseApproovStatusIfNoToken
 
-### Custom Mutators
+```dart
+static void setUseApproovStatusIfNoToken(bool shouldUse)
+static bool getUseApproovStatusIfNoToken()
+```
 
-#### `void setServiceMutator(ApproovServiceMutator? mutator)`
-Registers a custom mutator to override default fail-closed behavior. Pass `null` to restore the default mutator.
+When `true`, the token header holds the status name, such as `NO_NETWORK`, in place of an empty token. This applies to a request that goes ahead after a failed token fetch. Under `CLOSE_FAILURE` it also lets `NO_NETWORK`, `POOR_NETWORK` and `MITM_DETECTED` go ahead. The default is `false`.
 
-#### `ApproovServiceMutator getServiceMutator()`
-Returns the active mutator implementation.
+#### setBindingHeader
 
----
+```dart
+static void setBindingHeader(String header)
+```
 
-## `ApproovDioHttp2Adapter`
+Sets the header whose value the package binds to the token. See [token binding](ADVANCED.md#token-binding). Throws `ArgumentError` if the header is a substitution header.
 
-Implements Dio's `HttpClientAdapter` to handle HTTP/2 request interception and certificate pinning.
+#### Deprecated header methods
+
+These still work. Each one calls the new method:
+
+* `setApproovHeader(String header, String prefix)` calls `setTokenHeader`
+* `setApproovTraceIDHeader(String? header)` calls `setTraceIDHeader`
+* `getApproovTraceIDHeader()` calls `getTraceIDHeader`
+* `getApproovTokenHeader()` calls `getTokenHeader`
+* `getApproovTokenPrefix()` calls `getTokenPrefix`
+
+### Secure strings and exclusions
+
+#### addSubstitutionHeader, removeSubstitutionHeader
+
+```dart
+static void addSubstitutionHeader(String header, String? requiredPrefix)
+static void removeSubstitutionHeader(String header)
+```
+
+Adds or removes a header whose value, after `requiredPrefix`, is a secure string key. Header names match without regard to case. `addSubstitutionHeader` throws `ArgumentError` if the header is the binding header. See [secure strings](ADVANCED.md#secure-strings).
+
+#### addSubstitutionQueryParam, removeSubstitutionQueryParam
+
+```dart
+static void addSubstitutionQueryParam(String key)
+static void removeSubstitutionQueryParam(String key)
+```
+
+Adds or removes a query parameter whose value is a secure string key.
+
+#### substituteQueryParam
+
+```dart
+static Future<Uri> substituteQueryParam(Uri uri, String queryParameter)
+```
+
+Returns `uri` with the value of `queryParameter` replaced by its secure string. It returns `uri` unchanged if the parameter is not present, if the URL is excluded, or if the fetch status is not `SUCCESS`. Throws `ApproovException` if the fetch fails.
+
+#### addExclusionURLRegex, removeExclusionURLRegex
+
+```dart
+static void addExclusionURLRegex(String urlRegex)
+static void removeExclusionURLRegex(String urlRegex)
+```
+
+Adds or removes a regular expression. The package does not process a request whose URL matches it. Pinning still applies. See [excluding URLs](ADVANCED.md#excluding-urls).
+
+### Message signing
+
+#### enableMessageSigning, disableMessageSigning
+
+```dart
+static void enableMessageSigning({
+  SignatureParametersFactory? defaultFactory,
+  Map<String, SignatureParametersFactory>? hostFactories,
+})
+static void disableMessageSigning()
+```
+
+Turns message signing on or off, as in 3.5.x. Without `defaultFactory` it uses `SignatureParametersFactory.generateDefaultFactory()`. A host key in `hostFactories` must not be empty, or the call throws `ArgumentError`. [ApproovDefaultMessageSigning](#approovdefaultmessagesigning) is the other way to sign. Use one of them, not both.
+
+#### getAccountMessageSignature
+
+```dart
+static Future<String> getAccountMessageSignature(String message)
+```
+
+Returns the base64 HMAC-SHA256 signature of `message` with the account key.
+
+#### getInstallMessageSignature
+
+```dart
+static Future<String> getInstallMessageSignature(String message)
+```
+
+Returns the base64 ECDSA P-256 signature of `message` with the installation key, as the raw 64-byte `r||s` form.
+
+#### getMessageSignature (deprecated)
+
+```dart
+static Future<String> getMessageSignature(String message)
+```
+
+Use `getAccountMessageSignature`.
+
+#### getServerAdjustedCurrentTimeMS
+
+```dart
+static Future<int> getServerAdjustedCurrentTimeMS()
+```
+
+Returns the current time in milliseconds since the epoch, corrected to the clock of the Approov servers. Before `initialize`, in bypass mode or on an error, it returns the device time. It never throws.
+
+### Attestation
+
+#### precheck
+
+```dart
+static Future<void> precheck()
+```
+
+Checks if the app passes attestation. Throws `ApproovRejectionException` if it does not, and `ApproovNetworkException` on a network problem. Use it during development only.
+
+#### fetchToken
+
+```dart
+static Future<String> fetchToken(String url)
+```
+
+Returns an Approov token for `url`. Throws `ApproovException` for each status except `SUCCESS`, and `ApproovNetworkException` on a network problem. Do not cache the token.
+
+#### fetchSecureString
+
+```dart
+static Future<String?> fetchSecureString(String key, String? newDef)
+```
+
+Returns the secure string for `key`, or `null` if there is none. A `newDef` that is not `null` sets a value for this installation, and `""` removes it. Throws `ApproovRejectionException` if the app fails attestation. Do not cache the value.
+
+#### fetchCustomJWT
+
+```dart
+static Future<String> fetchCustomJWT(String payload)
+```
+
+Returns a JWT that carries the claims of the JSON `payload`. Throws `ApproovRejectionException` if the app fails attestation.
+
+#### setDataHashInToken
+
+```dart
+static Future<void> setDataHashInToken(String data)
+```
+
+Puts the SHA-256 hash of `data` in the `pay` claim of later tokens. Do not use it together with `setBindingHeader`.
+
+#### setInstallAttributes
+
+```dart
+static Future<void> setInstallAttributes(String attrs)
+```
+
+Sends a signed install attributes JWT with the next token fetch. Throws `ApproovException` if the SDK does not accept it.
+
+#### setDevKey
+
+```dart
+static Future<void> setDevKey(String devKey)
+```
+
+Sets a [development key](https://approov.io/docs/latest/approov-usage-documentation/#using-a-development-key), so that a re-signed test build passes attestation.
+
+#### getDeviceID
+
+```dart
+static Future<String> getDeviceID()
+```
+
+Returns the Approov device ID of this app installation.
+
+#### getLastARC
+
+```dart
+static Future<String> getLastARC()
+```
+
+Returns the Attestation Response Code of the last token, secure string or custom JWT fetch. It makes no fetch of its own. It returns `""` if there was no fetch, if the last fetch failed, or if your account does not give an ARC.
+
+#### getPins
+
+```dart
+static Future<Map> getPins(String pinType)
+```
+
+Returns the pins of the current configuration, from host name to a list of pins of type `pinType`.
+
+### Logging
+
+#### setLoggingLevel, getLoggingLevel
+
+```dart
+static void setLoggingLevel(ApproovLogLevel level)
+static ApproovLogLevel getLoggingLevel()
+```
+
+Sets or returns the level of the package logging. The levels are `OFF`, `ERROR`, `WARNING` (the default), `INFO` and `DEBUG`. `TRACE` is deprecated and is the same as `DEBUG`. At `DEBUG` the package logs the loggable token of each request. The SDK logging does not change.
+
+### Transport core
+
+```dart
+static Future<ApproovPreparedRequest> prepareTransportRequest(ApproovTransportRequest request)
+static Future<ApproovPinningConfig> preparePinningForUri(Uri uri)
+static void invalidatePinningForHost(String host)
+static int get currentConfigEpoch
+```
+
+The adapter calls these through `ApproovDioTransportCore`. Your app does not need them. `resetForTesting()` is for tests only.
+
+## Dio classes
+
+### ApproovDioHttp2
+
+```dart
+static ApproovDioHttp2Adapter install(
+  Dio dio, {
+  ApproovTransportCore? core,
+  ApproovHttp2FallbackPolicy fallbackPolicy = ApproovHttp2FallbackPolicy.protectedHttp1,
+  ApproovRedirectPolicy redirectPolicy = ApproovRedirectPolicy.manual,
+  ApproovBodySigningPolicy bodySigningPolicy = ApproovBodySigningPolicy.bufferUpToLimit,
+  int maxBodyBytesForSigning = 1024 * 1024,
+  Duration idleTimeout = const Duration(seconds: 15),
+  Duration handshakeTimeout = const Duration(seconds: 15),
+})
+```
+
+Makes an `ApproovDioHttp2Adapter`, sets it as `dio.httpClientAdapter` and returns it.
+
+### ApproovDioHttp2Adapter
 
 ```dart
 ApproovDioHttp2Adapter({
   ApproovTransportCore? core,
-  ApproovHttp2FallbackPolicy fallbackPolicy,
-  ApproovRedirectPolicy redirectPolicy,
-  ApproovBodySigningPolicy bodySigningPolicy,
-  int maxBodyBytesForSigning,
-  Duration idleTimeout,
-  Duration handshakeTimeout,
-});
+  ApproovHttp2FallbackPolicy fallbackPolicy = ApproovHttp2FallbackPolicy.protectedHttp1,
+  ApproovRedirectPolicy redirectPolicy = ApproovRedirectPolicy.manual,
+  ApproovBodySigningPolicy bodySigningPolicy = ApproovBodySigningPolicy.bufferUpToLimit,
+  int maxBodyBytesForSigning = 1024 * 1024,
+  Duration idleTimeout = const Duration(seconds: 15),
+  Duration handshakeTimeout = const Duration(seconds: 15),
+  HttpClientAdapter? http2Adapter,
+  HttpClientAdapter? http1FallbackAdapter,
+})
 ```
 
-### Configurable Policies
+A Dio `HttpClientAdapter` that adds Approov protection and pins connections. `core` defaults to `ApproovDioTransportCore`, which calls `ApproovService`. `http2Adapter` and `http1FallbackAdapter` replace the inner adapters, for tests.
 
-#### `ApproovHttp2FallbackPolicy`
-- **`protectedHttp1`**: Falls back to a pinned HTTP/1.1 path if HTTP/2 is negotiated unsuccessfully (default).
-- **`failIfHttp2Unavailable`**: Aborts the request with a connection error if HTTP/2 is unavailable.
+| Option | Values |
+| :--- | :--- |
+| `fallbackPolicy` | `protectedHttp1` (default) sends the request over pinned HTTP/1.1 if the server does not negotiate HTTP/2. `failIfHttp2Unavailable` fails it |
+| `redirectPolicy` | `manual`: the adapter follows redirects and prepares each hop again |
+| `bodySigningPolicy` | `bufferUpToLimit` (default), `skipDigestForStreamingBodies` or `failIfBodyDigestRequiredAndStreaming`. See [body digest](ADVANCED.md#body-digest) |
+| `maxBodyBytesForSigning` | the largest body that the adapter buffers for the digest |
+| `idleTimeout`, `handshakeTimeout` | the HTTP/2 connection timeouts |
 
-#### `ApproovRedirectPolicy`
-- **`manual`**: Disables automatic inner redirects to ensure Approov processing is re-run for each redirect target URL.
+### ApproovTransportCore
 
-#### `ApproovBodySigningPolicy`
-- **`bufferUpToLimit`**: Buffers and signs request bodies up to the limit (default).
-- **`skipDigestForStreamingBodies`**: signs request path/headers without a body digest for streaming bodies.
-- **`failIfBodyDigestRequiredAndStreaming`**: Rejects request if body digest is required but body is streaming.
+An abstract class with `prepareTransportRequest`, `preparePinningForUri`, `invalidatePinningForHost` and `currentConfigEpoch`. `ApproovDioTransportCore` is the implementation that calls `ApproovService`. `ApproovTransportRequest`, `ApproovPreparedRequest` and `ApproovPinningConfig` are the values that it uses. Your app needs them only to test the adapter without the SDK.
+
+## Mutator classes
+
+### ApproovServiceMutator
+
+Extend it and override only the hooks you need. See [service mutators](ADVANCED.md#service-mutators).
+
+| Member | Default |
+| :--- | :--- |
+| `FutureOr<bool> handleInterceptorShouldProcessRequest(ApproovRequestSnapshot request)` | `false` for an excluded URL, else `true` |
+| `FutureOr<bool> handleInterceptorFetchTokenResult(ApproovTokenFetchResult approovResults, String url)` | `true` for `SUCCESS` and `NO_APPROOV_SERVICE`. `false` for `UNKNOWN_URL` and `UNPROTECTED_URL`. Throws `ApproovNetworkException` for a network failure, or returns `true` with `setUseApproovStatusIfNoToken(true)`. Throws `ApproovException` for each other status |
+| `FutureOr<bool> handleInterceptorHeaderSubstitutionResult(ApproovTokenFetchResult approovResults, String header)` | `true` for `SUCCESS` |
+| `FutureOr<bool> handleInterceptorQueryParamSubstitutionResult(ApproovTokenFetchResult approovResults, String queryKey)` | `true` for `SUCCESS` |
+| `FutureOr<void> handleInterceptorProcessedRequest(dynamic request, ApproovRequestMutations changes)` | does nothing |
+| `FutureOr<bool> handlePinningShouldProcessRequest(ApproovRequestSnapshot request)` | `true` |
+| `FutureOr<void> handlePrecheckResult(ApproovTokenFetchResult approovResults)` | throws for each status except `SUCCESS` and `UNKNOWN_KEY` |
+| `FutureOr<void> handleFetchTokenResult(ApproovTokenFetchResult approovResults)` | throws for each status except `SUCCESS` |
+| `FutureOr<void> handleFetchSecureStringResult(ApproovTokenFetchResult approovResults, String operation, String key)` | throws for each status except `SUCCESS` and `UNKNOWN_KEY` |
+| `FutureOr<void> handleFetchCustomJWTResult(ApproovTokenFetchResult approovResults)` | throws for each status except `SUCCESS` |
+| `static bool isNetworkFailure(ApproovTokenFetchStatus status)` | `true` for `NO_NETWORK`, `POOR_NETWORK` and `MITM_DETECTED` |
+
+| Constant | Meaning |
+| :--- | :--- |
+| `CLOSE_FAILURE` | the defaults above |
+| `ALWAYS_PROCEED` | `handleInterceptorFetchTokenResult` returns `false` for `UNKNOWN_URL` and `UNPROTECTED_URL`, and `true` for each other status. It never throws |
+| `DEFAULT` | the same object as `CLOSE_FAILURE` |
+
+### ApproovRequestSnapshot
+
+The request given to `handleInterceptorShouldProcessRequest` and `handlePinningShouldProcessRequest`: `requestMethod`, `uri`, `headers` (lowercase names), `isURLExcluded`, `hasHeader(name)` and `headerValue(name)`.
+
+### ApproovRequestMutations
+
+Given to `handleInterceptorProcessedRequest`. It tells what the package changed: `tokenHeaderKey`, `traceIDHeaderKey`, `substitutionHeaderKeys`, `originalURL` and `substitutionQueryParamKeys`.
+
+### ApproovTokenFetchResult
+
+The result of a fetch: `tokenFetchStatus`, `token`, `secureString`, `arc`, `rejectionReasons`, `isConfigChanged`, `isForceApplyPins`, `measurementConfig`, `loggableToken`, `traceID`, `hasTraceID`, `requestURL` and `useApproovStatusIfNoToken`. `proceedOnNetworkFail` is deprecated and is always `false`.
+
+### ApproovTokenFetchStatus
+
+`SUCCESS`, `NO_NETWORK`, `MITM_DETECTED`, `POOR_NETWORK`, `NO_APPROOV_SERVICE`, `BAD_URL`, `UNKNOWN_URL`, `UNPROTECTED_URL`, `NOT_INITIALIZED`, `NO_NETWORK_PERMISSION`, `MISSING_LIB_DEPENDENCY`, `INTERNAL_ERROR`, `REJECTED`, `DISABLED`, `UNKNOWN_KEY`, `BAD_KEY` and `BAD_PAYLOAD`.
+
+## Signing classes
+
+### ApproovDefaultMessageSigning
+
+The message signing service mutator. See [message signing](ADVANCED.md#message-signing).
+
+| Member | Meaning |
+| :--- | :--- |
+| `static ApproovDefaultMessageSigning combined([ApproovServiceMutator? decisions])` | a new signer that adds the install and the account signature, with the factory `generateDefaultFactory().setUseInstallAndAccountMessageSigning()`. It makes the decisions of `decisions`, or of `CLOSE_FAILURE` if you give none |
+| `setDefaultFactory(SignatureParametersFactory? factory)` | the factory for each host that has no factory of its own. `null` signs nothing for such hosts |
+| `putHostFactory(String host, SignatureParametersFactory? factory)` | the factory for one host, matched without regard to case. `null` removes it |
+
+### SignatureParametersFactory
+
+Builds the signature parameters for each request. Each setter returns the factory.
+
+| Member | Meaning |
+| :--- | :--- |
+| `SignatureParametersFactory()` | a factory that produces the account signature only |
+| `static generateDefaultFactory({SignatureParameters? overrideBase})` | the default factory: the install signature only, over the components listed in [factories](ADVANCED.md#factories) |
+| `static generateCombinedFactory({SignatureParameters? overrideBase})` | `generateDefaultFactory().setUseInstallAndAccountMessageSigning()` |
+| `setUseInstallMessageSigning()` | the install signature only |
+| `setUseAccountMessageSigning()` | the account signature only |
+| `setUseInstallAndAccountMessageSigning()` | both signatures |
+| `List<String> getAlgs()` | the algorithms, in the order of the signatures. Throws `StateError` if there are none |
+| `setBaseParameters(SignatureParameters base)` | the components that are always covered |
+| `setBodyDigestConfig(String? algorithm, {required bool required})` | `"sha-256"`, `"sha-512"` or `null` for no digest. With `required: true`, a digest that cannot be calculated fails the request |
+| `setAddCreated(bool addCreated)` | add `created` |
+| `setExpiresLifetime(int seconds)` | add `expires` this many seconds after `created`. `0` leaves it out |
+| `setAddApproovTokenHeader(bool add)` | cover the token header |
+| `setAddApproovTraceIDHeader(bool add)` | cover the trace ID header when the request has it. Off by default |
+| `addOptionalHeaders(List<String> headers)` | cover these headers when the request has them |
+| `setDebugMode(bool debugMode)` | add a `Signature-Base-Digest` header, to help you debug a verifier |
+
+### RequiredBodyDigestException, UnsupportedSignatureAlgorithmException
+
+`StateError` subclasses. They are the only signing failures that fail a request. The first is for a required body digest that cannot be calculated. The second is for a signature algorithm that the package does not support.
+
+### Other signing classes
+
+`SignatureParameters`, `SignatureBaseBuilder`, `SignatureDigest`, `ApproovSigningContext` and `ApproovMessageSigning` are public because a custom factory can use them. A standard integration does not need them.
