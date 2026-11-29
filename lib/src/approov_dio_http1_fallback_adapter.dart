@@ -38,18 +38,13 @@ class ApproovDioHttp1FallbackAdapter implements HttpClientAdapter {
     Stream<Uint8List>? requestStream,
     Future<void>? cancelFuture,
   ) async {
+    // the pinning is prepared for this request, which is cached for the config epoch
     final shouldApplyPinning =
         options.extra[approovShouldApplyPinningExtraKey] as bool? ?? true;
-    final pinning = shouldApplyPinning
-        ? _pinningCache.lookup(options.uri) ??
-            await _pinningCache.prepare(
-              options.uri,
-              shouldApplyPinning: shouldApplyPinning,
-            )
-        : await _pinningCache.prepare(
-            options.uri,
-            shouldApplyPinning: shouldApplyPinning,
-          );
+    final pinning = await _pinningCache.prepare(
+      options.uri,
+      shouldApplyPinning: shouldApplyPinning,
+    );
     _throwIfNoConnection(options, pinning);
 
     final delegate = _delegate ?? _adapterFor(options.uri, pinning);
