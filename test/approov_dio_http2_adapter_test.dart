@@ -78,6 +78,47 @@ void main() {
     expect(response.redirects!.single.statusCode, 302);
   });
 
+  test('relative redirect resolves against the URI the app wrote', () async {
+    final core = _FakeCore(
+      prepare: (request) => ApproovPreparedRequest.fromRequest(
+        ApproovTransportRequest(
+          method: request.method,
+          uri: request.uri.replace(queryParameters: {'key': 'secret-value'}),
+          headers: request.headers,
+          bodyBytes: request.bodyBytes,
+          bodyIsStreaming: request.bodyIsStreaming,
+        ),
+      ),
+    );
+    final http2 = _RecordingAdapter([
+      ResponseBody.fromString('', 302, headers: {
+        'location': [''],
+      }),
+      ResponseBody.fromString('', 302, headers: {
+        'location': ['#top'],
+      }),
+      ResponseBody.fromString('done', 200),
+    ]);
+    final adapter = ApproovDioHttp2Adapter(
+      core: core,
+      http2Adapter: http2,
+    );
+
+    await adapter.fetch(
+      _options('GET', 'https://api.example.com/v1/items?key=secret-name'),
+      null,
+      null,
+    );
+
+    expect(core.requests.map((request) => request.uri.toString()), [
+      'https://api.example.com/v1/items?key=secret-name',
+      'https://api.example.com/v1/items?key=secret-name',
+      'https://api.example.com/v1/items?key=secret-name#top',
+    ]);
+    expect(http2.requests.map((request) => request.uri.query),
+        everyElement('key=secret-value'));
+  });
+
   test('303 redirect rewrites method to GET and drops body', () async {
     final core = _FakeCore();
     final http2 = _RecordingAdapter([
@@ -470,8 +511,8 @@ void main() {
     final uri = Uri.parse('https://api.example.com/resource');
 
     final pinned = await cache.prepare(uri, shouldApplyPinning: true);
-    expect(cache.lookup(Uri.parse('https://API.Example.com/other')),
-        same(pinned));
+    expect(
+        cache.lookup(Uri.parse('https://API.Example.com/other')), same(pinned));
 
     cache.invalidateHost('API.Example.COM');
     expect(cache.lookup(uri), isNull);

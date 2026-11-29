@@ -154,8 +154,9 @@ class ApproovDioHttp2Adapter implements HttpClientAdapter {
       }
 
       await response.stream.drain();
+      // a relative location is resolved against the URI the app wrote for this hop, not the one prepared by Approov
       final redirectUri = Uri.parse(location);
-      final resolvedUri = _resolveRedirectUri(attempt.options.uri, redirectUri);
+      final resolvedUri = _resolveRedirectUri(options.uri, redirectUri);
       redirects.add(
         RedirectRecord(
             response.statusCode, attempt.options.method, redirectUri),
