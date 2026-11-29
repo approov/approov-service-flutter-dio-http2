@@ -100,7 +100,7 @@ ApproovDioHttp2.install(dio);
 final response = await dio.get("https://api.example.com/v1/items");
 ```
 
-`ApproovDioHttp2.install` sets `dio.httpClientAdapter` to an `ApproovDioHttp2Adapter`. The adapter adds the token, substitutes secure strings, signs requests and pins connections before it sends each request. For the adapter options, see [redirects and the HTTP/1 fallback](ADVANCED.md#redirects-and-the-http1-fallback) and [message signing](ADVANCED.md#message-signing).
+`ApproovDioHttp2.install` sets `dio.httpClientAdapter` to an `ApproovDioHttp2Adapter`. The adapter adds the token, substitutes secure strings, signs requests and pins connections before it sends each request. For the adapter options, see [redirects and the HTTP/1 fallback](ADVANCED.md#redirects-and-the-http1-fallback) and [message signing](ADVANCED.md#message-signing). Your backend can check the install signature only if the Approov token carries the install public key. Turn that on for your account with `approov policy -setInstallPubKey on`. See [installation message signing](https://docs.approov.io/operations/message-signing/installation/).
 
 When the package fails a request, Dio gives your app a `DioException` whose `error` is the `ApproovException`.
 
