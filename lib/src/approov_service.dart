@@ -2284,7 +2284,8 @@ class ApproovService {
   /// @param url for where to retrieve the certificates with a GET request
   /// @return a list of certificates (each as a Uint8list) for the host specified in the URL or null if an error occurred
   static Future<List<Uint8List>?> _fetchHostCertificates(Uri url) async {
-    List<Uint8List>? hostCertificates = _hostCertificates[url.host];
+    final cacheKey = _hostCertificatesKey(url);
+    List<Uint8List>? hostCertificates = _hostCertificates[cacheKey];
     if (hostCertificates == null) {
       // certificates are not cached so we need to fetch them
       await _requireInitialized();
@@ -2337,7 +2338,7 @@ class ApproovService {
             for (final cert in fetchedHostCertificates) {
               hostCertificates.add(cert as Uint8List);
             }
-            _hostCertificates[url.host] = hostCertificates;
+            _hostCertificates[cacheKey] = hostCertificates;
             Log.d(
                 "$TAG: $isolate fetchHostCertificates ${url.host} obtained ${hostCertificates.length} certificates");
           } else if (results.containsKey("Error")) {
@@ -2368,7 +2369,16 @@ class ApproovService {
   ///
   /// @param host is the host for which to remove the certificates (e.g. "www.example.com")
   static Future<void> _removeCertificates(String host) async {
-    _hostCertificates[host] = null;
+    final prefix = "${_normalizeHost(host)}:";
+    _hostCertificates.removeWhere((key, _) => key.startsWith(prefix));
+  }
+
+  /// Gets the key of the host certificates cache for a URL, which is the normalized host and the port.
+  ///
+  /// @param url is the URL
+  /// @return the cache key
+  static String _hostCertificatesKey(Uri url) {
+    return "${_normalizeHost(url.host)}:${url.port}";
   }
 
   /// Computes the SHA256 digest of the Subject Public Key Info (SPKI) of an ASN1.DER encoded certificate.
@@ -2454,7 +2464,7 @@ class ApproovService {
   ///
   /// @param host is the host whose pinning state should be refreshed
   static void invalidatePinningForHost(String host) {
-    _hostCertificates[host] = null;
+    _removeCertificates(host);
   }
 
   /// Prepares an arbitrary transport request with Approov mutation semantics.
@@ -2501,35 +2511,41 @@ class ApproovService {
     );
   }
 
-  /// Prepares pinning state for a URI without creating an HttpClient delegate.
+  /// Prepares pinning state for a URI without creating an HttpClient delegate. Before initialization, in bypass
+  /// mode and for a cleartext URI no pinning is applied. A host that has no pins is not probed for its certificates,
+  /// so a probe failure only blocks a host that is pinned.
+  ///
+  /// @param uri is the URI to prepare the pinning for
+  /// @return the pinning configuration
+  /// @throws ApproovException if the SDK fails
   static Future<ApproovPinningConfig> preparePinningForUri(Uri uri) async {
-    await _requireInitialized();
+    if (!await _isProtectionReady()) {
+      return ApproovPinningConfig.bypassed(configEpoch: _configEpoch);
+    }
+
+    // there is no TLS handshake on a cleartext connection, so there is nothing to pin
+    final isolate = _isRootIsolate ? "root" : "background";
+    if (uri.scheme != "https") {
+      Log.d("$TAG: $isolate Dio transport ready for ${uri.host}, cleartext is not pinned");
+      return ApproovPinningConfig.bypassed(configEpoch: _configEpoch);
+    }
 
     final stopWatch = Stopwatch()..start();
-    final futureHostCerts = _fetchHostCertificates(uri);
-    final certStartTime = stopWatch.elapsedMilliseconds;
-
     var isExcluded = false;
     final urlString = uri.toString();
     for (final regExp in _exclusionURLRegexs.values) {
       if (regExp.hasMatch(urlString)) isExcluded = true;
     }
 
-    var tokenStartTime = 0;
     var tokenFinishTime = 0;
     Map<dynamic, dynamic> allPins = {};
-    final isolate = _isRootIsolate ? "root" : "background";
     if (isExcluded) {
       allPins = await getPins("public-key-sha256");
     } else {
-      final futureApproovToken = _fetchApproovToken(urlString);
-      tokenStartTime = stopWatch.elapsedMilliseconds - certStartTime;
-
-      var fetchResult = await futureApproovToken;
-      tokenFinishTime =
-          stopWatch.elapsedMilliseconds - tokenStartTime - certStartTime;
+      var fetchResult = await _fetchApproovToken(urlString);
+      tokenFinishTime = stopWatch.elapsedMilliseconds;
       Log.d(
-          "$TAG: $isolate pinning setup fetch token for ${uri.host}: ${fetchResult.tokenFetchStatus.name}, certStart ${certStartTime}ms, tokenStart ${tokenStartTime}ms, tokenFinish ${tokenFinishTime}ms");
+          "$TAG: $isolate pinning setup fetch token for ${uri.host}: ${fetchResult.tokenFetchStatus.name}, tokenFinish ${tokenFinishTime}ms");
 
       if (fetchResult.isConfigChanged) {
         await _fetchConfig();
@@ -2555,21 +2571,19 @@ class ApproovService {
       }
     }
 
+    // the pins are looked up for the normalized host, so that neither a pin key nor a request spelled with a
+    // different case or a trailing dot escapes the pins
+    final host = _normalizeHost(uri.host);
     var pins = const <dynamic>[];
-    if (allPins[uri.host] != null) {
-      pins = allPins[uri.host] as List;
-      if (pins.isEmpty && (allPins["*"] != null)) {
-        pins = allPins["*"] as List;
+    for (final entry in allPins.entries) {
+      final domain = entry.key;
+      if ((domain is String) && (domain != "*") && (_normalizeHost(domain) == host) && (entry.value != null)) {
+        pins = entry.value as List;
+        if (pins.isEmpty && (allPins["*"] != null)) {
+          pins = allPins["*"] as List;
+        }
+        break;
       }
-    }
-
-    final hostCerts = await futureHostCerts;
-    if (hostCerts == null) {
-      Log.d("$TAG: $isolate cannot get certificates by probing ${uri.host}");
-      return ApproovPinningConfig(
-        configEpoch: _configEpoch,
-        forceNoConnection: true,
-      );
     }
 
     if (pins.isEmpty) {
@@ -2578,18 +2592,25 @@ class ApproovService {
       return ApproovPinningConfig(configEpoch: _configEpoch);
     }
 
+    // the host is pinned so its certificates are needed, and a connection is forced to fail if they cannot be
+    // obtained
+    final hostCerts = await _fetchHostCertificates(uri);
+    if (hostCerts == null) {
+      Log.d("$TAG: $isolate cannot get certificates by probing ${uri.host}");
+      return ApproovPinningConfig(
+        configEpoch: _configEpoch,
+        forceNoConnection: true,
+      );
+    }
+
     final approovPins = <String>{};
     for (final pin in pins) {
       approovPins.add(pin as String);
     }
     final securityContext =
         await _pinnedSecurityContext(uri.host, approovPins, hostCerts);
-    final pinningFinishTime = stopWatch.elapsedMilliseconds -
-        tokenFinishTime -
-        tokenStartTime -
-        certStartTime;
     Log.d(
-        "$TAG: $isolate Dio transport ready for ${uri.host}, pinningFinish ${pinningFinishTime}ms");
+        "$TAG: $isolate Dio transport ready for ${uri.host}, pinningFinish ${stopWatch.elapsedMilliseconds - tokenFinishTime}ms");
     return ApproovPinningConfig(
       configEpoch: _configEpoch,
       securityContext: securityContext,
