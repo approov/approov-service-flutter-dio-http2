@@ -30,6 +30,10 @@ class MockPlatform {
   // the last data hash set in the token
   String? dataHash;
 
+  // handlers for any other foreground method, keyed by method name
+  final Map<String, FutureOr<Object?> Function(Map<String, dynamic> args)>
+      fgHandlers = {};
+
   // results waiting for a background isolate to collect them
   final Map<String, Map<String, Object?>> _pending = {};
 
@@ -61,6 +65,8 @@ class MockPlatform {
               secureStrings[key] ?? {'TokenFetchStatus': 'UNKNOWN_KEY'});
           return null;
         default:
+          final handler = fgHandlers[call.method];
+          if (handler != null) return handler(args);
           fail('Unexpected foreground method ${call.method}');
       }
     });

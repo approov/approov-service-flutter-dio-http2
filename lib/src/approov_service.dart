@@ -199,7 +199,6 @@ class ApproovService {
 
   // configuration for automatically signing outbound requests using Approov
   static ApproovMessageSigning? _messageSigning;
-  static bool _installMessageSigningAvailable = true;
 
   // the ARC of the most recent token, secure string or custom JWT fetch
   static String _lastARC = "";
@@ -1199,14 +1198,40 @@ class ApproovService {
     }
   }
 
-  /// Gets the install message signature.
+  /// Gets the install message signature for the given message. This uses the install message signing key, an
+  /// ECDSA P-256 key held by the device for the app installation. The signature is the raw 64 byte r||s value that
+  /// ecdsa-p256-sha256 requires, base64 encoded.
+  ///
+  /// @param message is the message for which to get the signature
+  /// @return base64 encoded raw r||s signature of the message
+  /// @throws ApproovException if there was a problem, including a signature that is not canonical ASN.1 DER
   static Future<String> getInstallMessageSignature(String message) async {
     Log.d("$TAG: getInstallMessageSignature");
     await _requireInitialized();
     if (!_isApproovEnabled) {
       throw ApproovException("getInstallMessageSignature: Approov is not enabled");
     }
-    return await _getInstallMessageSignature(message);
+    String? signature;
+    try {
+      signature = await _fgChannel.invokeMethod<String>('getInstallMessageSignature', {"message": message});
+    } catch (err) {
+      throw ApproovException("getInstallMessageSignature: $err");
+    }
+    if ((signature == null) || signature.isEmpty) {
+      throw ApproovException("getInstallMessageSignature: no signature");
+    }
+
+    // convert the ASN.1 DER signature from the SDK to the raw r||s form
+    Uint8List? raw;
+    try {
+      raw = es256DerToRaw(base64Decode(signature));
+    } catch (err) {
+      throw ApproovException("getInstallMessageSignature: not base64: $err");
+    }
+    if (raw == null) {
+      throw ApproovException("getInstallMessageSignature: not an ASN.1 DER ES256 signature");
+    }
+    return base64Encode(raw);
   }
 
   /// Sets an install attributes token to be sent to the server and associated with this particular app
@@ -1986,257 +2011,178 @@ class ApproovService {
       if (!identical(substitutedUri, requestUri)) replaceUri(substitutedUri);
     }
 
-    if (_messageSigning != null &&
-        fetchResult.tokenFetchStatus == ApproovTokenFetchStatus.SUCCESS) {
-      try {
-        await _applyMessageSigning(request, pendingBodyBytes);
-      } on ApproovException {
-        rethrow;
-      } catch (err) {
-        throw ApproovException("Message signing failed: $err");
-      }
-    }
-
+    // the mutator's processed request hook is called first, so that the signature covers any change it makes
     await _callMutator("handleInterceptorProcessedRequest", decisions,
         (mutator) => mutator.handleInterceptorProcessedRequest(request, requestMutations));
+
+    // the request is then signed if it carries the token header, by a signer installed as the mutator or otherwise
+    // by any set with enableMessageSigning
+    final signing = (decisions is ApproovDefaultMessageSigning) ? decisions._signing : _messageSigning;
+    if ((signing != null) && (requestMutations.tokenHeaderKey != null)) {
+      await _signRequest(request, pendingBodyBytes, requestMutations, signing);
+    }
   }
 
-  static Future<void> _applyMessageSigning(
-      HttpClientRequest request, Uint8List? pendingBodyBytes) async {
-    final messageSigning = _messageSigning;
-    if (messageSigning == null) return;
+  /// Signs a request that carries the Approov token header with the signatures configured for its host. Only a
+  /// required body digest that cannot be made and an unsupported signature algorithm fail the request. Any other
+  /// failure is logged and the request is sent unsigned, without any header that signing adds.
+  ///
+  /// @param request is the request as Approov and the service mutator left it
+  /// @param pendingBodyBytes holds the body bytes to be sent, or null if they are not available
+  /// @param changes is the protection applied to the request
+  /// @param signing is the factories to sign with
+  /// @throws ApproovException if a required body digest cannot be made or a signature algorithm is unsupported,
+  /// with the RequiredBodyDigestException or UnsupportedSignatureAlgorithmException as its error
+  static Future<void> _signRequest(HttpClientRequest request, Uint8List? pendingBodyBytes,
+      ApproovRequestMutations changes, ApproovMessageSigning signing) async {
+    try {
+      await _signOrFail(request, pendingBodyBytes, changes, signing);
+    } on RequiredBodyDigestException catch (err) {
+      throw ApproovException(err.message, error: err);
+    } on UnsupportedSignatureAlgorithmException catch (err) {
+      throw ApproovException(err.message, error: err);
+    } catch (err) {
+      Log.e("$TAG: Message signing: failed to add the signatures, proceeding unsigned: $err");
+    }
+  }
 
+  /// Signs a request as _signRequest does, throwing any failure. The headers that signing adds are staged and only
+  /// set on the request once at least one signature is produced.
+  ///
+  /// @param request is the request to sign
+  /// @param pendingBodyBytes holds the body bytes to be sent, or null if they are not available
+  /// @param changes is the protection applied to the request
+  /// @param signing is the factories to sign with
+  /// @throws RequiredBodyDigestException if a body digest configured as required cannot be made
+  /// @throws UnsupportedSignatureAlgorithmException if a signature algorithm is unsupported
+  static Future<void> _signOrFail(HttpClientRequest request, Uint8List? pendingBodyBytes,
+      ApproovRequestMutations changes, ApproovMessageSigning signing) async {
+    final uri = request.uri;
+    final factory = signing.factoryFor(uri);
+    if (factory == null) {
+      Log.d("$TAG: Message signing: no factory for ${uri.host}, not signed");
+      return;
+    }
+
+    // the header changes signing makes are replayed on the request only when it is signed
+    final staged = <void Function()>[];
     final context = ApproovSigningContext(
       requestMethod: request.method,
-      uri: request.uri,
+      uri: uri,
       headers: _snapshotHeaders(request.headers),
       bodyBytes: pendingBodyBytes,
-      tokenHeaderName: _approovTokenHeader.isEmpty ? null : _approovTokenHeader,
-      onSetHeader: (name, value) =>
-          request.headers.set(name, value, preserveHeaderCase: true),
-      onAddHeader: (name, value) =>
-          request.headers.add(name, value, preserveHeaderCase: true),
+      tokenHeaderName: changes.tokenHeaderKey,
+      traceIDHeaderName: changes.traceIDHeaderKey,
+      signatureTimeMs: await getServerAdjustedCurrentTimeMS(),
+      onSetHeader: (name, value) => staged.add(() => request.headers.set(name, value, preserveHeaderCase: true)),
+      onAddHeader: (name, value) => staged.add(() => request.headers.add(name, value, preserveHeaderCase: true)),
     );
+    final params = factory.build(context);
 
-    final params = messageSigning.buildParametersFor(request.uri, context);
-    if (params == null) {
-      Log.d("$TAG: no message signing parameters for ${loggableURL(request.uri.toString())}");
-      return;
+    // a single algorithm set on the parameters gives one signature, otherwise the factory gives the algorithms, and
+    // each must be supported before anything is signed
+    final algs = signing.algsFor(uri, params);
+    final sigIds = algs.map(ApproovMessageSigning.signatureIdForAlg).toList();
+
+    // make a signature per algorithm over the same covered components, each with its own signature base since the
+    // base includes the algorithm; WARNING never log a signature base as it contains the Approov token
+    final entries = <ApproovSignatureEntry>[];
+    final missing = <String, String>{};
+    for (var i = 0; i < algs.length; i++) {
+      final algParams = SignatureParameters.copy(params)..setAlg(algs[i]);
+      final signatureBase = SignatureBaseBuilder(algParams, context).createSignatureBase();
+      final signature = (sigIds[i] == ApproovMessageSigning.sigIdInstall)
+          ? await _installSignature(signatureBase, missing)
+          : await _accountSignature(signatureBase, missing);
+      if (signature == null) continue;
+      entries.add(ApproovSignatureEntry(sigIds[i], algParams, signature,
+          signatureBase: params.debugMode ? signatureBase : null));
     }
 
-    final signatureBase =
-        SignatureBaseBuilder(params, context).createSignatureBase();
-    final alg = params.algorithmIdentifier;
-    if (alg == null) {
-      throw StateError('Signature parameters missing alg identifier');
-    }
-    String signature;
-    try {
-      signature = await _signCanonicalMessage(signatureBase, alg);
-    } catch (err) {
-      if (alg == 'ecdsa-p256-sha256') {
-        Log.w("$TAG: skipping install message signing; $err");
-        return;
+    // log any signature that could not be produced, once at a visible level and then at debug level
+    for (final line in ApproovMissingSignatureLog.linesFor(missing, signed: entries.isNotEmpty)) {
+      switch (line.level) {
+        case ApproovMissingSignatureLogLevel.error:
+          Log.e("$TAG: ${line.message}");
+        case ApproovMissingSignatureLogLevel.warning:
+          Log.w("$TAG: ${line.message}");
+        case ApproovMissingSignatureLogLevel.debug:
+          Log.d("$TAG: ${line.message}");
       }
-      rethrow;
     }
-    if (signature.isEmpty) {
-      Log.d(
-          "$TAG: message signing returned empty signature for ${loggableURL(request.uri.toString())}");
-      return;
+    if (entries.isEmpty) return;
+
+    // build the headers before anything is set, so that a failure leaves the request as it was
+    final headers = ApproovSignatureHeaders.build(entries);
+    for (final apply in staged) {
+      apply();
     }
-
-    final signatureLabel = _signatureLabelForAlg(alg);
-    final signatureHeader = '$signatureLabel=:${signature}:';
-    context.setHeader('Signature', signatureHeader);
-
-    final signatureInput =
-        '$signatureLabel=${params.serializeComponentValue()}';
-    context.setHeader('Signature-Input', signatureInput);
-
-    if (params.debugMode) {
-      final digest = sha256.convert(utf8.encode(signatureBase)).bytes;
-      final baseDigestHeader = 'sha-256=:${base64Encode(digest)}:';
-      context.setHeader('Signature-Base-Digest', baseDigestHeader);
+    request.headers.set("Signature", headers.signature, preserveHeaderCase: true);
+    request.headers.set("Signature-Input", headers.signatureInput, preserveHeaderCase: true);
+    final signatureBaseDigest = headers.signatureBaseDigest;
+    if (signatureBaseDigest != null) {
+      request.headers.set("Signature-Base-Digest", signatureBaseDigest, preserveHeaderCase: true);
     }
   }
 
-  static Future<String> _signCanonicalMessage(
-      String message, String algorithmIdentifier) async {
-    switch (algorithmIdentifier) {
-      case 'ecdsa-p256-sha256':
-        return await _getInstallMessageSignature(message);
-      case 'hmac-sha256':
-        return await getAccountMessageSignature(message);
-      default:
-        throw StateError('Unsupported signature alg: $algorithmIdentifier');
+  /// Gets the install message signature over a signature base, as the raw 64 byte r||s value that
+  /// ecdsa-p256-sha256 requires.
+  ///
+  /// @param message is the signature base
+  /// @param missing receives the reason if the signature is not available
+  /// @return the signature bytes, or null if not available
+  static Future<Uint8List?> _installSignature(String message, Map<String, String> missing) async {
+    final sigId = ApproovMessageSigning.sigIdInstall;
+    String? signature;
+    try {
+      signature = await _fgChannel.invokeMethod<String>('getInstallMessageSignature', {"message": message});
+    } catch (err) {
+      missing[sigId] = "unavailable: $err";
+      return null;
     }
+    if ((signature == null) || signature.isEmpty) {
+      missing[sigId] = "unavailable";
+      return null;
+    }
+    Uint8List der;
+    try {
+      der = base64Decode(signature);
+    } catch (err) {
+      missing[sigId] = "not base64: $err";
+      return null;
+    }
+
+    // decode the signature from ASN.1 DER format, where only the canonical encoding is accepted
+    final raw = es256DerToRaw(der);
+    if (raw == null) missing[sigId] = "not ASN.1 DER ES256";
+    return raw;
   }
 
-  static String _signatureLabelForAlg(String algorithmIdentifier) {
-    switch (algorithmIdentifier) {
-      case 'ecdsa-p256-sha256':
-        return 'install';
-      case 'hmac-sha256':
-        return 'account';
-      default:
-        throw StateError('Unsupported signature alg: $algorithmIdentifier');
+  /// Gets the account message signature over a signature base, which may not be available as the account key is only
+  /// delivered on a successful attestation.
+  ///
+  /// @param message is the signature base
+  /// @param missing receives the reason if the signature is not available
+  /// @return the signature bytes, or null if not available
+  static Future<Uint8List?> _accountSignature(String message, Map<String, String> missing) async {
+    final sigId = ApproovMessageSigning.sigIdAccount;
+    String? signature;
+    try {
+      signature = await _fgChannel.invokeMethod<String>('getAccountMessageSignature', {"message": message});
+    } catch (err) {
+      missing[sigId] = "unavailable: $err";
+      return null;
     }
-  }
-
-  static Future<String> _getInstallMessageSignature(String message) async {
-    if (!_installMessageSigningAvailable) {
-      throw StateError('install message signing not supported');
+    if ((signature == null) || signature.isEmpty) {
+      missing[sigId] = "unavailable";
+      return null;
     }
     try {
-      final result = await _fgChannel
-          .invokeMethod<String>('getInstallMessageSignature', <String, dynamic>{
-        "message": message,
-      });
-      if (result == null || result.isEmpty) {
-        throw StateError('install message signature empty');
-      }
-      final derSignature = base64Decode(result);
-      final rawSignature = _decodeDerEcdsaSignature(derSignature);
-      return base64Encode(rawSignature);
-    } on MissingPluginException {
-      _installMessageSigningAvailable = false;
-      Log.w("$TAG: getInstallMessageSignature not available on this platform");
-      throw StateError('install message signing not supported');
+      return base64Decode(signature);
     } catch (err) {
-      _installMessageSigningAvailable = false;
-      Log.w("$TAG: getInstallMessageSignature error: $err");
-      throw StateError('install message signing not supported');
+      missing[sigId] = "not base64: $err";
+      return null;
     }
-  }
-
-  static Uint8List _decodeDerEcdsaSignature(Uint8List der) {
-    int offset = 0;
-    if (der.isEmpty) {
-      throw StateError('Invalid DER signature: buffer is empty');
-    }
-    if (offset >= der.length) {
-      throw StateError(
-          'Invalid DER signature: unexpected end of DER buffer at sequence');
-    }
-    if (der[offset] != 0x30) {
-      throw StateError('Invalid DER signature: missing sequence');
-    }
-    offset++;
-
-    if (offset >= der.length) {
-      throw StateError(
-          'Invalid DER signature: unexpected end of DER buffer after sequence tag');
-    }
-    int sequenceLength = _readDerLength(der, offset);
-    int seqLenBytes = _encodedLengthByteCount(der, offset);
-    if (offset + seqLenBytes > der.length) {
-      throw StateError(
-          'Invalid DER signature: sequence length encoding exceeds buffer');
-    }
-    offset += seqLenBytes;
-    if (sequenceLength != der.length - offset) {
-      throw StateError('Invalid DER signature: incorrect sequence length');
-    }
-
-    if (offset >= der.length) {
-      throw StateError(
-          'Invalid DER signature: unexpected end of DER buffer at r integer tag');
-    }
-    if (der[offset] != 0x02) {
-      throw StateError('Invalid DER signature: expected integer for r');
-    }
-    offset++;
-
-    if (offset >= der.length) {
-      throw StateError(
-          'Invalid DER signature: unexpected end of DER buffer at r length');
-    }
-    int rLength = _readDerLength(der, offset);
-    int rLenBytes = _encodedLengthByteCount(der, offset);
-    if (offset + rLenBytes > der.length) {
-      throw StateError(
-          'Invalid DER signature: r length encoding exceeds buffer');
-    }
-    offset += rLenBytes;
-    if (offset + rLength > der.length) {
-      throw StateError('r length exceeds buffer');
-    }
-    final rBytes = Uint8List.sublistView(der, offset, offset + rLength);
-    offset += rLength;
-
-    if (offset >= der.length) {
-      throw StateError(
-          'Invalid DER signature: unexpected end of DER buffer at s integer tag');
-    }
-    if (der[offset] != 0x02) {
-      throw StateError('Invalid DER signature: expected integer for s');
-    }
-    offset++;
-
-    if (offset >= der.length) {
-      throw StateError(
-          'Invalid DER signature: unexpected end of DER buffer at s length');
-    }
-    int sLength = _readDerLength(der, offset);
-    int sLenBytes = _encodedLengthByteCount(der, offset);
-    if (offset + sLenBytes > der.length) {
-      throw StateError(
-          'Invalid DER signature: s length encoding exceeds buffer');
-    }
-    offset += sLenBytes;
-    if (offset + sLength > der.length) {
-      throw StateError('s length exceeds buffer');
-    }
-    final sBytes = Uint8List.sublistView(der, offset, offset + sLength);
-
-    final rFixed = _toFixedLength(rBytes);
-    final sFixed = _toFixedLength(sBytes);
-    return Uint8List.fromList([...rFixed, ...sFixed]);
-  }
-
-  static int _readDerLength(Uint8List data, int offset) {
-    if (offset >= data.length) {
-      throw StateError('Truncated DER length: offset exceeds buffer');
-    }
-    int lengthByte = data[offset];
-    if (lengthByte < 0x80) {
-      return lengthByte;
-    }
-    final numBytes = lengthByte & 0x7F;
-    if (numBytes == 0 || numBytes > 2) {
-      throw StateError('Unsupported DER length encoding');
-    }
-    if (offset + 1 + numBytes > data.length) {
-      throw StateError('Truncated DER length: not enough bytes for length');
-    }
-    int value = 0;
-    for (int i = 0; i < numBytes; i++) {
-      value = (value << 8) | data[offset + 1 + i];
-    }
-    return value;
-  }
-
-  static int _encodedLengthByteCount(Uint8List data, int offset) {
-    final lengthByte = data[offset];
-    if (lengthByte < 0x80) return 1;
-    return 1 + (lengthByte & 0x7F);
-  }
-
-  static Uint8List _toFixedLength(Uint8List value) {
-    const targetLength = 32;
-    int offset = 0;
-    while (offset < value.length && value[offset] == 0x00) {
-      offset++;
-    }
-    final stripped = Uint8List.sublistView(value, offset);
-    if (stripped.length > targetLength) {
-      throw StateError('DER integer longer than $targetLength bytes');
-    }
-    if (stripped.length == targetLength) return stripped;
-    final result = Uint8List(targetLength);
-    result.setRange(targetLength - stripped.length, targetLength, stripped);
-    return result;
   }
 
   /// Retrieves the certificates in the chain for the specified URL. These may be cached based on the host
@@ -2599,7 +2545,7 @@ class ApproovService {
     _substitutionQueryParams = {};
     _exclusionURLRegexs = {};
     _messageSigning = null;
-    _installMessageSigningAvailable = true;
+    ApproovMissingSignatureLog.resetForTesting();
     _messageSignatureDeprecationLogged = false;
     _notInitializedWarned = false;
     _lastARC = "";
