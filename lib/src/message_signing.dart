@@ -368,10 +368,11 @@ class SignatureParametersFactory {
     return this;
   }
 
-  /// Builds the signature parameters for a request. If the factory has one algorithm then the parameters
-  /// carry it. If the factory has both algorithms then the parameters carry no algorithm, and the caller
-  /// makes a copy for each algorithm of getAlgs() with SignatureParameters.copy and setAlg, so that each
-  /// signature covers the same components.
+  /// Builds the signature parameters for a request. If the base parameters carry an algorithm then the
+  /// parameters keep it. Otherwise, if the factory has one algorithm then the parameters carry it, and if the
+  /// factory has both algorithms then the parameters carry no algorithm, and the caller makes a copy for each
+  /// algorithm of getAlgs() with SignatureParameters.copy and setAlg, so that each signature covers the same
+  /// components.
   ///
   /// @param context is the request to be signed
   /// @param alg is the algorithm to set on the parameters, or null to use the algorithm of the factory
@@ -387,8 +388,10 @@ class SignatureParametersFactory {
       // check the algorithm is supported before it is used
       ApproovMessageSigning.signatureIdForAlg(alg);
       params.setAlg(alg);
-    } else if (_useInstallMessageSigning != _useAccountMessageSigning) {
-      // a single algorithm is set on the parameters, while both algorithms leave it to the caller
+    } else if ((params.algorithmIdentifier == null) &&
+        (_useInstallMessageSigning != _useAccountMessageSigning)) {
+      // a single algorithm is set on the parameters unless the base parameters carry one, while both
+      // algorithms leave it to the caller
       params.setAlg(_useAccountMessageSigning
           ? ApproovMessageSigning.algHS256
           : ApproovMessageSigning.algES256);

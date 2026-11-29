@@ -339,6 +339,41 @@ void main() {
     expect(signing.events, isEmpty);
   });
 
+  test('an unsupported base algorithm fails a single algorithm request',
+      () async {
+    final base = SignatureParameters()
+      ..addComponentIdentifier('@method')
+      ..setAlg('rsa-pss-sha512');
+    ApproovService.setServiceMutator(ApproovDefaultMessageSigning()
+        .setDefaultFactory(
+            SignatureParametersFactory.generateDefaultFactory(overrideBase: base)));
+    await expectLater(
+        ApproovService.prepareTransportRequest(
+            transportRequest('https://api.example.com/p')),
+        throwsA(isA<ApproovException>()
+            .having((e) => e.cause, 'cause',
+                'Message signing: unsupported algorithm identifier: rsa-pss-sha512')
+            .having((e) => e.error, 'error',
+                isA<UnsupportedSignatureAlgorithmException>())));
+    expect(signing.events, isEmpty);
+  });
+
+  test('a supported base algorithm is kept by a single algorithm factory',
+      () async {
+    final base = SignatureParameters()
+      ..addComponentIdentifier('@method')
+      ..setAlg('hmac-sha256');
+    ApproovService.setServiceMutator(ApproovDefaultMessageSigning()
+        .setDefaultFactory(
+            SignatureParametersFactory.generateDefaultFactory(overrideBase: base)));
+    final prepared = await ApproovService.prepareTransportRequest(
+        transportRequest('https://api.example.com/p'));
+    expect(header(prepared, 'Signature'),
+        'account=:${base64Encode(accountSignature)}:');
+    expect(header(prepared, 'Signature-Input'), contains('alg="hmac-sha256"'));
+    expect(signing.events, ['account']);
+  });
+
   test('a signature base that cannot be built sends the request unsigned',
       () async {
     final base = SignatureParameters()

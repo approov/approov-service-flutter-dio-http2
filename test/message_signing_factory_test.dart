@@ -74,6 +74,21 @@ void main() {
           factory.build(_context(), alg: _hs256).algorithmIdentifier, _hs256);
     });
 
+    test('a single algorithm factory keeps the alg of the base parameters',
+        () {
+      final base = SignatureParameters()
+        ..addComponentIdentifier('@method')
+        ..setAlg('rsa-pss-sha512');
+      final factory = SignatureParametersFactory().setBaseParameters(base);
+      expect(factory.build(_context()).algorithmIdentifier, 'rsa-pss-sha512');
+      final install =
+          SignatureParametersFactory.generateDefaultFactory(overrideBase: base);
+      expect(install.build(_context()).algorithmIdentifier, 'rsa-pss-sha512');
+      final signing = ApproovMessageSigning()..setDefaultFactory(install);
+      expect(signing.algsFor(Uri.parse('https://api.example.com/v1'),
+          install.build(_context())), ['rsa-pss-sha512']);
+    });
+
     test('build rejects an unknown alg', () {
       expect(() => SignatureParametersFactory().build(_context(), alg: 'rsa'),
           throwsA(isA<UnsupportedSignatureAlgorithmException>()));
