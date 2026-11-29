@@ -9,7 +9,7 @@ The core singleton class managing SDK configuration and state.
 ### Lifecycle and State
 
 #### `Future<void> initialize(String config, [String? comment])`
-Initializes the Approov SDK with the configuration string. A comment can optionally be specified (e.g. for developer options or dynamic reinit).
+Initializes the Approov SDK with the configuration string. A comment can optionally be specified (e.g. for developer options).
 ```dart
 await ApproovService.initialize("<your-config-string>");
 ```
