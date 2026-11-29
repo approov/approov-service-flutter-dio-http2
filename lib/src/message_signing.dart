@@ -2,6 +2,7 @@ import 'dart:collection';
 import 'dart:convert';
 import 'dart:typed_data';
 
+import 'package:collection/collection.dart' show mergeSort;
 import 'package:crypto/crypto.dart';
 
 import 'structured_fields.dart';
@@ -144,9 +145,94 @@ class SignatureParameters {
       _buildComponentIdentifier('@signature-params', null);
 
   /// Serializes the signature parameters into the canonical inner list representation.
-  String serializeComponentValue() {
+  String serializeComponentValue() => toInnerList().serialize();
+
+  /// Gets the signature parameters as the Structured Field inner list used for a Signature-Input member.
+  ///
+  /// @return the inner list of the covered components with the signature parameters
+  SfInnerList toInnerList() {
     final parameters = _parameters.isEmpty ? null : _parameters;
-    return SfInnerList(_componentIdentifiers, parameters).serialize();
+    return SfInnerList(_componentIdentifiers, parameters);
+  }
+}
+
+/// One signature of a request, to be added to the Signature and Signature-Input headers.
+class ApproovSignatureEntry {
+  /// Creates a signature entry.
+  ///
+  /// @param label is the signature identifier, such as "install" or "account"
+  /// @param parameters is the signature parameters the signature was made with, including its alg
+  /// @param signature is the signature bytes
+  /// @param signatureBase is the signature base that was signed, or null to leave it out of the
+  /// Signature-Base-Digest header
+  ApproovSignatureEntry(this.label, this.parameters, this.signature,
+      {this.signatureBase});
+
+  final String label;
+  final SignatureParameters parameters;
+  final Uint8List signature;
+  final String? signatureBase;
+}
+
+/// The Signature, Signature-Input and Signature-Base-Digest header values of a signed request.
+class ApproovSignatureHeaders {
+  ApproovSignatureHeaders._(
+      this.signature, this.signatureInput, this.signatureBaseDigest);
+
+  // the Signature header value, a dictionary of Byte Sequence members
+  final String signature;
+
+  // the Signature-Input header value, a dictionary of inner list members
+  final String signatureInput;
+
+  // the Signature-Base-Digest debug header value, a dictionary of the SHA-256 digests of the signature bases,
+  // or null if no entry has a signature base
+  final String? signatureBaseDigest;
+
+  /// Builds the header values for the signatures of a request. Each signature is a member of the same
+  /// Structured Field Dictionaries, with the install signature first and the account signature second.
+  ///
+  /// @param entries is the signatures of the request
+  /// @return the header values
+  /// @throws ArgumentError if there is no entry or a label is repeated
+  static ApproovSignatureHeaders build(List<ApproovSignatureEntry> entries) {
+    if (entries.isEmpty) {
+      throw ArgumentError('No signature to add');
+    }
+
+    // put the install signature first and the account signature second, keeping any other in its order
+    int rank(ApproovSignatureEntry entry) {
+      if (entry.label == ApproovMessageSigning.sigIdInstall) return 0;
+      if (entry.label == ApproovMessageSigning.sigIdAccount) return 1;
+      return 2;
+    }
+
+    final ordered = List<ApproovSignatureEntry>.of(entries);
+    mergeSort(ordered, compare: (a, b) => rank(a).compareTo(rank(b)));
+
+    // collect the dictionary members of each header
+    final signatures = LinkedHashMap<String, SfDictionaryMember>();
+    final inputs = LinkedHashMap<String, SfDictionaryMember>();
+    final digests = LinkedHashMap<String, SfDictionaryMember>();
+    for (final entry in ordered) {
+      if (signatures.containsKey(entry.label)) {
+        throw ArgumentError('Repeated signature label: ${entry.label}');
+      }
+      signatures[entry.label] =
+          SfDictionaryMember.item(SfItem.byteSequence(entry.signature));
+      inputs[entry.label] =
+          SfDictionaryMember.innerList(entry.parameters.toInnerList());
+      final base = entry.signatureBase;
+      if (base != null) {
+        final digest = sha256.convert(utf8.encode(base)).bytes;
+        digests[entry.label] = SfDictionaryMember.item(
+            SfItem.byteSequence(Uint8List.fromList(digest)));
+      }
+    }
+    return ApproovSignatureHeaders._(
+        SfDictionary(signatures).serialize(),
+        SfDictionary(inputs).serialize(),
+        digests.isEmpty ? null : SfDictionary(digests).serialize());
   }
 }
 
