@@ -192,6 +192,12 @@ class ApproovService {
   static ApproovMessageSigning? _messageSigning;
   static bool _installMessageSigningAvailable = true;
 
+  // true once the warning that requests are sent before initialization has been logged
+  static bool _notInitializedWarned = false;
+
+  // lock held while a request sets its token binding value and fetches its token
+  static final _bindingMutex = Mutex();
+
   // true once the deprecation warning of getMessageSignature has been logged
   static bool _messageSignatureDeprecationLogged = false;
 
@@ -355,41 +361,6 @@ class ApproovService {
     return false;
   }
 
-  /// Indicates if status fallback is allowed for token-header injection.
-  ///
-  /// @param status is the token fetch status to evaluate
-  /// @return true if this status is allowed to be injected as fallback
-  static bool _isAllowedStatusFallback(ApproovTokenFetchStatus status) {
-    switch (status) {
-      case ApproovTokenFetchStatus.NO_NETWORK:
-      case ApproovTokenFetchStatus.POOR_NETWORK:
-      case ApproovTokenFetchStatus.MITM_DETECTED:
-        return true;
-      default:
-        return false;
-    }
-  }
-
-  /// Computes status fallback header value for token injection, if applicable.
-  ///
-  /// This is only used when:
-  /// - token fetch did not return a token
-  /// - `setUseApproovStatusIfNoToken(true)` is active
-  /// - fetch status is in the fallback allowlist
-  ///
-  /// @param fetchResult is the token fetch result for the current request
-  /// @return status enum string to inject in token header, or null if not allowed
-  static String? _statusFallbackHeaderValue(
-      ApproovTokenFetchResult fetchResult) {
-    if (!_useApproovStatusIfNoToken) return null;
-    if (fetchResult.token.isNotEmpty) return null;
-    final status = fetchResult.tokenFetchStatus;
-    if (_isAllowedStatusFallback(status)) {
-      return status.name;
-    }
-    return null;
-  }
-
   /// Builds a request snapshot for mutator callbacks.
   ///
   /// @param method is the request HTTP method
@@ -406,25 +377,78 @@ class ApproovService {
     );
   }
 
-  /// Invokes a mutator callback with consistent async and error normalization.
+  /// Calls a hook of a service mutator. An ApproovException the hook throws passes through unchanged, while any
+  /// other exception is logged and converted to an ApproovException naming the hook.
   ///
-  /// All callback invocations are wrapped in [Future.sync] so both sync and async
-  /// callback implementations are handled uniformly. Non-Approov exceptions are
-  /// normalized to [ApproovException].
-  ///
-  /// @param callback is the mutator callback to invoke
-  /// @return callback result value
-  /// @throws ApproovException for callback failures
-  static Future<T> _invokeMutator<T>(
-      FutureOr<T> Function(ApproovServiceMutator mutator) callback) async {
-    final mutator = _serviceMutator;
+  /// @param hook is the name of the hook, for the log and the exception message
+  /// @param mutator is the mutator to call
+  /// @param call is the call into the mutator
+  /// @return the result of the hook
+  /// @throws ApproovException if the hook throws
+  static Future<T> _callMutator<T>(String hook, ApproovServiceMutator mutator,
+      FutureOr<T> Function(ApproovServiceMutator mutator) call) async {
     try {
-      return await Future.sync(() => callback(mutator));
+      return await Future<T>.sync(() => call(mutator));
     } on ApproovException {
       rethrow;
     } catch (err) {
-      throw ApproovException("Mutator error: $err");
+      throw _mutatorFailure(hook, err);
     }
+  }
+
+  /// Calls a hook of a service mutator as _callMutator does, except that an exception raised by a standard
+  /// decision of ApproovServiceMutator is ignored, in which case null is returned. This is used where the standard
+  /// decisions never abort a request but an app's own hook may.
+  ///
+  /// @param hook is the name of the hook
+  /// @param mutator is the mutator to call
+  /// @param call is the call into the mutator
+  /// @return the result of the hook, or null if an exception raised by a standard decision was ignored
+  /// @throws ApproovException if the app's own hook code throws
+  static Future<T?> _callMutatorIgnoringStandard<T>(String hook, ApproovServiceMutator mutator,
+      FutureOr<T> Function(ApproovServiceMutator mutator) call) async {
+    var isStandard = false;
+    try {
+      return await runMutatorHook<T>(() => call(mutator), (standard) => isStandard = standard);
+    } on ApproovException {
+      if (isStandard) return null;
+      rethrow;
+    } catch (err) {
+      throw _mutatorFailure(hook, err);
+    }
+  }
+
+  /// Converts an exception thrown by a hook of a service mutator into an ApproovException naming the hook, logged
+  /// at error level.
+  ///
+  /// @param hook is the name of the hook
+  /// @param err is the exception the hook threw
+  /// @return the exception to throw
+  static ApproovException _mutatorFailure(String hook, Object err) {
+    final message = "ApproovServiceMutator.$hook failed: $err";
+    Log.e("$TAG: $message");
+    return ApproovException(message);
+  }
+
+  /// Waits for any initialization and determines if Approov protection is enabled for a request. Before any
+  /// initialization a request is sent without Approov protection, which is logged once as a warning.
+  ///
+  /// @return true if Approov protection is enabled, false otherwise
+  static Future<bool> _isProtectionReady() async {
+    final futureInitialization = _futureInitialization;
+    if (futureInitialization != null) {
+      try {
+        await futureInitialization;
+        return _isApproovEnabled;
+      } catch (_) {
+        // a failed initialization leaves the service not initialized
+      }
+    }
+    if (!_notInitializedWarned) {
+      _notInitializedWarned = true;
+      Log.w("$TAG: not initialized, requests are sent without Approov protection");
+    }
+    return false;
   }
 
   /// Initialize the Approov SDK. This must be called prior to any other methods on the ApproovService. This does not
@@ -600,12 +624,10 @@ class ApproovService {
     });
   }
 
-  /// Enables or disables status fallback in the configured token header when no token
-  /// is available.
-  ///
-  /// When enabled, and a mutator allows interceptor token processing to continue, the
-  /// configured token header receives status enum values for allowlisted statuses:
-  /// `NO_NETWORK`, `POOR_NETWORK`, `MITM_DETECTED`.
+  /// Sets a flag indicating if the token fetch status is used as the value of the token header when no token is
+  /// available. When the token fetch fails and the service mutator lets the request proceed, the token header is
+  /// sent with an empty token after any prefix by default. With this flag the status name, such as "NO_NETWORK" or
+  /// "REJECTED", is sent instead. It also lets the default mutator proceed on a network failure.
   ///
   /// @param shouldUse is true to enable status fallback, false to disable
   static void setUseApproovStatusIfNoToken(bool shouldUse) {
@@ -618,41 +640,6 @@ class ApproovService {
   /// @return true if status fallback is enabled, otherwise false
   static bool getUseApproovStatusIfNoToken() {
     return _useApproovStatusIfNoToken;
-  }
-
-  static void _applyTokenFetchResultHeaders(
-    void Function(String name, String value) setHeader,
-    ApproovTokenFetchResult fetchResult,
-    ApproovRequestMutations requestMutations,
-  ) {
-    final statusFallbackValue = _statusFallbackHeaderValue(fetchResult);
-    if (fetchResult.tokenFetchStatus == ApproovTokenFetchStatus.SUCCESS &&
-        fetchResult.token.isNotEmpty) {
-      setHeader(_approovTokenHeader, _approovTokenPrefix + fetchResult.token);
-      requestMutations.setTokenHeaderKey(_approovTokenHeader);
-      final String? traceIDHeader = _approovTraceIDHeader;
-      final String traceID = fetchResult.traceID;
-      if ((traceIDHeader != null) && traceID.isNotEmpty) {
-        setHeader(traceIDHeader, traceID);
-        requestMutations.setTraceIDHeaderKey(traceIDHeader);
-      }
-    } else if (statusFallbackValue != null) {
-      setHeader(_approovTokenHeader, _approovTokenPrefix + statusFallbackValue);
-      requestMutations.setTokenHeaderKey(_approovTokenHeader);
-    }
-  }
-
-  @visibleForTesting
-  static void applyTokenFetchResultHeadersForTesting(
-    Map<String, String> headers,
-    ApproovTokenFetchResult fetchResult,
-    ApproovRequestMutations requestMutations,
-  ) {
-    _applyTokenFetchResultHeaders(
-      (name, value) => headers[name] = value,
-      fetchResult,
-      requestMutations,
-    );
   }
 
   /// Sets service-layer logging level.
@@ -852,8 +839,12 @@ class ApproovService {
   /// method should typically only be called once.
   ///
   /// @param header is the header to use for Approov token binding
+  /// @throws ArgumentError if the header is already used for secure string substitution
   static void setBindingHeader(String header) {
     Log.d("$TAG: setBindingHeader $header");
+    if (_findSubstitutionHeaderKey(header) != null) {
+      throw ArgumentError("Header $header cannot be used for both token binding and secure string substitution");
+    }
     _bindingHeader = header;
   }
 
@@ -885,12 +876,18 @@ class ApproovService {
   ///
   /// @param header is the header to be marked for substitution
   /// @param requiredPrefix is any required prefix to the value being substituted or null if not required
+  /// @throws ArgumentError if the header is already used for token binding
   static void addSubstitutionHeader(String header, String? requiredPrefix) {
     Log.d("$TAG: addSubstitutionHeader $header");
-    if (requiredPrefix == null)
-      _substitutionHeaders[header] = "";
-    else
-      _substitutionHeaders[header] = requiredPrefix;
+    final bindingHeader = _bindingHeader;
+    if ((bindingHeader != null) && (header.toLowerCase() == bindingHeader.toLowerCase())) {
+      throw ArgumentError("Header $header cannot be used for both token binding and secure string substitution");
+    }
+
+    // header names are case-insensitive so remove any equivalent entry first, keeping the casing of the latest call
+    final existingKey = _findSubstitutionHeaderKey(header);
+    if (existingKey != null) _substitutionHeaders.remove(existingKey);
+    _substitutionHeaders[header] = requiredPrefix ?? "";
   }
 
   /// Removes a header previously added using addSubstitutionHeader.
@@ -898,7 +895,20 @@ class ApproovService {
   /// @param header is the header to be removed for substitution
   static void removeSubstitutionHeader(String header) {
     Log.d("$TAG: removeSubstitutionHeader $header");
-    _substitutionHeaders.remove(header);
+    final existingKey = _findSubstitutionHeaderKey(header);
+    if (existingKey != null) _substitutionHeaders.remove(existingKey);
+  }
+
+  /// Finds the stored substitution header key matching a header name without regard to case.
+  ///
+  /// @param header is the header name to find
+  /// @return the stored key, or null if there is none
+  static String? _findSubstitutionHeaderKey(String header) {
+    final wanted = header.toLowerCase();
+    for (final key in _substitutionHeaders.keys) {
+      if (key.toLowerCase() == wanted) return key;
+    }
+    return null;
   }
 
   /// Adds a query parameter key for automatic secure string substitution.
@@ -1019,7 +1029,7 @@ class ApproovService {
       throw ApproovException('$err');
     }
 
-    await _invokeMutator(
+    await _callMutator("handlePrecheckResult", _serviceMutator,
         (mutator) => mutator.handlePrecheckResult(fetchResult));
   }
 
@@ -1173,7 +1183,7 @@ class ApproovService {
     String isolate = _isRootIsolate ? "root" : "background";
     Log.d("$TAG: $isolate fetchToken for ${loggableURL(url)}: ${fetchResult.loggableToken}");
 
-    await _invokeMutator(
+    await _callMutator("handleFetchTokenResult", _serviceMutator,
         (mutator) => mutator.handleFetchTokenResult(fetchResult));
     return fetchResult.token;
   }
@@ -1368,8 +1378,8 @@ class ApproovService {
       throw ApproovException('$err');
     }
 
-    await _invokeMutator((mutator) =>
-        mutator.handleFetchSecureStringResult(fetchResult, type, key));
+    await _callMutator("handleFetchSecureStringResult", _serviceMutator,
+        (mutator) => mutator.handleFetchSecureStringResult(fetchResult, type, key));
     return fetchResult.secureString;
   }
 
@@ -1437,7 +1447,7 @@ class ApproovService {
       throw ApproovException('$err');
     }
 
-    await _invokeMutator(
+    await _callMutator("handleFetchCustomJWTResult", _serviceMutator,
         (mutator) => mutator.handleFetchCustomJWTResult(fetchResult));
 
     // provide the custom JWT
@@ -1610,8 +1620,10 @@ class ApproovService {
         throw ApproovException('$err');
       }
 
-      final shouldSubstitute = await _invokeMutator((mutator) =>
-          mutator.handleInterceptorQueryParamSubstitutionResult(
+      final shouldSubstitute = await _callMutator(
+          "handleInterceptorQueryParamSubstitutionResult",
+          _serviceMutator,
+          (mutator) => mutator.handleInterceptorQueryParamSubstitutionResult(
               fetchResult, queryParameter));
       if (shouldSubstitute &&
           fetchResult.tokenFetchStatus == ApproovTokenFetchStatus.SUCCESS &&
@@ -1626,198 +1638,389 @@ class ApproovService {
     return uri;
   }
 
-  /// Prepares request mutation and pinning decisions before opening a request.
-  ///
-  /// This method evaluates mutator gates, applies automatic query parameter
-  /// substitution (if configured), and records resulting mutation metadata.
+  /// Prepares the mutator and pinning decisions for a request before it is opened. Before initialization and in
+  /// bypass mode the request is not processed and not pinned.
   ///
   /// @param method is the HTTP request method
-  /// @param uri is the original request URI
-  /// @return preparation payload with effective URI and processing decisions
-  /// @throws ApproovException if preparation callbacks fail
+  /// @param uri is the request URI
+  /// @param headers are the request headers
+  /// @param requestMutator is the mutator that processed the first hop of the request, or null for the current one
+  /// @return preparation payload with the processing decisions
+  /// @throws ApproovException if a mutator hook fails
   static Future<_ApproovRequestPreparation> _prepareRequestForApproov(
-      String method, Uri uri) async {
-    await _requireInitialized();
-    if (!_isApproovEnabled) {
+      String method, Uri uri, Map<String, List<String>> headers, ApproovServiceMutator? requestMutator) async {
+    if (!await _isProtectionReady()) {
       return _ApproovRequestPreparation(
         uri: uri,
         shouldProcessApproov: false,
         shouldApplyPinning: false,
         requestMutations: ApproovRequestMutations(),
+        mutator: requestMutator,
       );
     }
-    final snapshot = _requestSnapshotFromUri(method, uri, const {});
-    final shouldProcessApproov = await _invokeMutator(
+
+    // the mutator in force now governs every hop of the request
+    final mutator = requestMutator ?? _serviceMutator;
+    final snapshot = _requestSnapshotFromUri(method, uri, headers);
+    final shouldProcessApproov = await _callMutator("handleInterceptorShouldProcessRequest", mutator,
         (mutator) => mutator.handleInterceptorShouldProcessRequest(snapshot));
-    final shouldApplyPinning = await _invokeMutator(
+    final shouldApplyPinning = await _callMutator("handlePinningShouldProcessRequest", mutator,
         (mutator) => mutator.handlePinningShouldProcessRequest(snapshot));
-
-    final requestMutations = ApproovRequestMutations();
-    var effectiveUri = uri;
-    if (shouldProcessApproov && _substitutionQueryParams.isNotEmpty) {
-      for (final entry in _substitutionQueryParams.entries) {
-        final queryKey = entry.key;
-        if (!effectiveUri.queryParameters.containsKey(queryKey)) continue;
-        final originalUri = effectiveUri;
-        effectiveUri = await substituteQueryParam(effectiveUri, queryKey);
-        if (effectiveUri.toString() != originalUri.toString()) {
-          requestMutations.addSubstitutionQueryParamKey(
-              queryKey, originalUri.toString());
-        }
-      }
-    }
-
     return _ApproovRequestPreparation(
-      uri: effectiveUri,
+      uri: uri,
       shouldProcessApproov: shouldProcessApproov,
       shouldApplyPinning: shouldApplyPinning,
-      requestMutations: requestMutations,
+      requestMutations: ApproovRequestMutations(),
+      mutator: mutator,
     );
   }
 
-  /// Adds Approov to the given request by adding the Approov token in a header. If a binding header has been specified
-  /// then this should be available. If it is not currently possible to fetch an Approov token (typically due to no or
-  /// poor network) then an ApproovNetworkException is thrown and a later retry should be made. Other failures will
-  /// result in an ApproovException. Note that if substitution headers have been setup then this method also examines
-  /// the headers and remaps them to the substituted value if they correspond to a secure string set in Approov. Note that
-  // in this  case it is possible for the method to fail with an ApproovRejectionException, which may provide additional
-  /// information about the reason for the rejection.
+  /// Determines if a host is an Approov API domain, that is a key of the SDK public-key-sha256 pin set other than
+  /// the "*" managed trust roots key, compared without regard to case and ignoring one trailing dot. A pin set the
+  /// SDK fails to provide lists no host.
+  ///
+  /// @param host is the request host
+  /// @return true if the host is a key of the pin set, false otherwise
+  static Future<bool> _isApproovApiHost(String host) async {
+    Map pins;
+    try {
+      pins = await getPins("public-key-sha256");
+    } catch (err) {
+      Log.e("$TAG: getPins failed: $err");
+      return false;
+    }
+    final wanted = _normalizeHost(host);
+    for (final domain in pins.keys) {
+      if ((domain is String) && (domain != "*") && (_normalizeHost(domain) == wanted)) return true;
+    }
+    return false;
+  }
+
+  /// Normalizes a host as the pins are looked up, in lowercase with one trailing dot removed.
+  ///
+  /// @param host is the host to normalize
+  /// @return the normalized host
+  static String _normalizeHost(String host) {
+    final lower = host.toLowerCase();
+    return lower.endsWith(".") ? lower.substring(0, lower.length - 1) : lower;
+  }
+
+  /// Determines if a header value can be carried, which allows horizontal tab and printable ASCII only.
+  ///
+  /// @param value is the header value
+  /// @return true if the value can be set, false otherwise
+  static bool _isSafeHeaderValue(String value) {
+    for (final c in value.codeUnits) {
+      if ((c != 0x09) && ((c < 0x20) || (c > 0x7e))) return false;
+    }
+    return true;
+  }
+
+  /// Gets the value written in place of a placeholder whose secure string fetch failed while the request continues,
+  /// which is the status name. SUCCESS has none, as it substitutes the secure string, and UNKNOWN_KEY has none
+  /// either, as the value is not a secure string key and is left as the app wrote it.
+  ///
+  /// @param fetchResult is the secure string fetch result
+  /// @return the status to write in place of the placeholder, or null for SUCCESS and UNKNOWN_KEY
+  static String? _failureStatusValue(ApproovTokenFetchResult fetchResult) {
+    final status = fetchResult.tokenFetchStatus;
+    if ((status == ApproovTokenFetchStatus.SUCCESS) || (status == ApproovTokenFetchStatus.UNKNOWN_KEY)) return null;
+    return status.name;
+  }
+
+  /// Fetches the token for a request, bound to the value of the token binding header if the request carries it.
+  /// The SDK holds one binding value, so setting the value and fetching the token are done under a lock, as
+  /// otherwise two requests binding different values could each get a token bound to the value of the other.
+  ///
+  /// @param request is the request that may carry the binding header
+  /// @param url is the URL to fetch the token for
+  /// @return the fetch result
+  /// @throws ApproovException if the SDK fails
+  static Future<ApproovTokenFetchResult> _bindAndFetchToken(HttpClientRequest request, String url) async {
+    final bindingHeader = _bindingHeader;
+    final bindingValue = (bindingHeader != null) ? request.headers.value(bindingHeader) : null;
+    if (bindingValue == null) return _fetchApproovToken(url);
+    return _bindingMutex.protect(() async {
+      try {
+        await _invokeFgMethod('setDataHashInToken', <String, dynamic>{"data": bindingValue});
+      } catch (err) {
+        throw ApproovException('setDataHashInToken: $err');
+      }
+      return _fetchApproovToken(url);
+    });
+  }
+
+  /// Fetches a secure string for request processing, waiting for the result.
+  ///
+  /// @param key is the secure string key
+  /// @param url is the request URL, for the result
+  /// @return the fetch result
+  /// @throws ApproovException if the SDK fails
+  static Future<ApproovTokenFetchResult> _fetchSecureStringForRequest(String key, String url) async {
+    // setup a Completer for the transaction ID we are going to use
+    Completer<dynamic> completer = new Completer<dynamic>();
+    String transactionID = ApproovService.transactionID.toString();
+    ApproovService.transactionID++;
+    _platformTransactions[transactionID] = completer;
+
+    // setup the arguments to perform a request to get the secure string for the key
+    final Map<String, dynamic> arguments = <String, dynamic>{
+      "transactionID": transactionID,
+      "key": key,
+      "newDef": null,
+      "performCallBack": _isRootIsolate ? "YES" : "NO",
+    };
+    try {
+      // initiate the secure string fetch in the platform layer
+      await _invokeFgMethod('fetchSecureString', arguments);
+
+      // if we are running in a background isolate then we cannot receive callbacks so we must wait on the result,
+      // but we do this in the background channel which uses a background thread so that we don't block the main
+      // thread
+      if (!_isRootIsolate) {
+        final Map<String, dynamic> waitArgs = <String, dynamic>{
+          "transactionID": transactionID,
+        };
+        final results = await _invokeBgMethod('waitForFetchValue', waitArgs);
+        completer.complete(results);
+        _platformTransactions.remove(transactionID);
+      }
+
+      // wait for the secure string fetch to complete
+      Map fetchResultMap = await completer.future;
+      return ApproovTokenFetchResult.fromTokenFetchResultMap(
+        fetchResultMap,
+        requestURL: url,
+        useApproovStatusIfNoToken: _useApproovStatusIfNoToken,
+      );
+    } catch (err) {
+      _platformTransactions.remove(transactionID);
+      throw ApproovException('$err');
+    }
+  }
+
+  /// Logs a placeholder left in place, as a warning for a configuration problem or at debug level otherwise.
+  ///
+  /// @param warn is true to log a warning
+  /// @param message is the message to log
+  static void _logPlaceholderLeft(bool warn, String message) {
+    if (warn) {
+      Log.w("$TAG: $message");
+    } else {
+      Log.d("$TAG: $message");
+    }
+  }
+
+  /// Substitutes secure strings into the values of the query parameters registered for substitution. Every
+  /// occurrence of a parameter is looked up as its own key and only its value changes, so the rest of the query is
+  /// kept exactly as it is. A failed fetch writes the status name in place of the value, except for UNKNOWN_KEY
+  /// which leaves the value.
+  ///
+  /// @param uri is the request URI
+  /// @param mutator is the mutator making the substitution decisions
+  /// @param noSecureStrings is the reason the request may not receive secure strings, or null if it may
+  /// @param warn is true if a placeholder left for that reason is logged as a warning
+  /// @param requestMutations records the substituted query parameters
+  /// @return the URI with the substitutions made
+  /// @throws ApproovException if the SDK or a mutator hook fails
+  static Future<Uri> _substituteQueryParams(Uri uri, ApproovServiceMutator mutator, String? noSecureStrings,
+      bool warn, ApproovRequestMutations requestMutations) async {
+    if (!uri.hasQuery || _substitutionQueryParams.isEmpty) return uri;
+    final requestUrl = uri.toString();
+
+    // the patterns start with "?" or "&" so the search runs over the query with a leading "?"
+    var query = "?${uri.query}";
+    final queryKeys = <String>[];
+    for (final entry in Map<String, RegExp>.from(_substitutionQueryParams).entries) {
+      final queryKey = entry.key;
+      final pattern = entry.value;
+      var from = 0;
+      while (true) {
+        final match = pattern.allMatches(query, from).firstOrNull;
+        if (match == null) break;
+        if (noSecureStrings != null) {
+          _logPlaceholderLeft(warn,
+              "Secure string not substituted in query parameter $queryKey: $noSecureStrings, placeholder left");
+          break;
+        }
+
+        // we have found an occurrence of the query parameter to be replaced so we look up the existing value as a
+        // key for a secure string
+        final rawValue = match.group(1)!;
+        final start = match.end - rawValue.length;
+        String key;
+        try {
+          key = Uri.decodeQueryComponent(rawValue);
+        } catch (_) {
+          key = rawValue;
+        }
+        final fetchResult = await _fetchSecureStringForRequest(key, requestUrl);
+        Log.d("$TAG: substituting query parameter $queryKey: ${fetchResult.tokenFetchStatus.name}");
+        final substitute = await _callMutator("handleInterceptorQueryParamSubstitutionResult", mutator,
+            (mutator) => mutator.handleInterceptorQueryParamSubstitutionResult(fetchResult, queryKey));
+        final secureString = fetchResult.secureString;
+        final failureStatus = _failureStatusValue(fetchResult);
+        String? replacement;
+        if (substitute && (secureString != null)) {
+          replacement = Uri.encodeComponent(secureString);
+          if (!queryKeys.contains(queryKey)) queryKeys.add(queryKey);
+        } else if (failureStatus != null) {
+          Log.d("$TAG: secure string not substituted in query parameter $queryKey: status $failureStatus sent in its place");
+          replacement = failureStatus;
+        } else {
+          Log.d("$TAG: secure string not substituted in query parameter $queryKey: placeholder left");
+        }
+        if (replacement == null) {
+          from = match.end;
+        } else {
+          query = query.replaceRange(start, match.end, replacement);
+          from = start + replacement.length;
+        }
+      }
+    }
+    if (query.substring(1) == uri.query) return uri;
+    if (queryKeys.isNotEmpty) requestMutations.setSubstitutionQueryParamResults(requestUrl, queryKeys);
+    return uri.replace(query: query.substring(1));
+  }
+
+  /// Adds Approov protection to a request, as its token fetch status allows: on a token-protected API (SUCCESS) the
+  /// token and trace headers, the secure strings and any message signature; on a secrets-only API (UNPROTECTED_URL)
+  /// the secure strings only; and on a failure status that the service mutator lets proceed, the token header with
+  /// an empty token or the status and any trace header. A failure for a host that is not an Approov API domain sends
+  /// the request untouched. Secure strings are only substituted over https.
   ///
   /// @param request is the HttpClientRequest to which Approov is being added
   /// @param pendingBodyBytes holds any buffered body bytes available before the request is sent, or null for streaming
-  /// @throws ApproovException if it is not possible to obtain an Approov token or perform required header substitutions
-  static Future<void> _updateRequest(
-      HttpClientRequest request, Uint8List? pendingBodyBytes,
+  /// @param shouldProcessApproov is true if the request is to be processed
+  /// @param requestMutations records the changes made to the request
+  /// @param mutator is the mutator making the decisions, or null for the current one
+  /// @param replaceUri sets a new URI on the request, or null if its query is not the app's own and must be kept
+  /// @throws ApproovException if the request is to be aborted
+  static Future<void> _updateRequest(HttpClientRequest request, Uint8List? pendingBodyBytes,
       {required bool shouldProcessApproov,
-      required ApproovRequestMutations requestMutations}) async {
-    await _requireInitialized();
+      required ApproovRequestMutations requestMutations,
+      ApproovServiceMutator? mutator,
+      void Function(Uri uri)? replaceUri}) async {
     if (!shouldProcessApproov) return;
+    await _requireInitialized();
+    final decisions = mutator ?? _serviceMutator;
 
-    // update the data hash based on any token binding header that is present
-    String? bindingHeader = _bindingHeader;
-    if (bindingHeader != null) {
-      String? headerValue = request.headers.value(bindingHeader);
-      if (headerValue != null) await setDataHashInToken(headerValue);
-    }
-
-    // request an Approov token for the full request URL
-    final stopWatch = Stopwatch();
-    stopWatch.start();
+    // request an Approov token for the request URL the app wrote, bound to any token binding header value
+    final stopWatch = Stopwatch()..start();
     final Uri requestUri = request.uri;
     final String host = requestUri.host;
     final String requestUrl = requestUri.toString();
-    ApproovTokenFetchResult fetchResult = await _fetchApproovToken(requestUrl);
+    final fetchResult = await _bindAndFetchToken(request, requestUrl);
 
-    // provide information about the obtained token or error (note "approov token -check" can
-    // be used to check the validity of the token and if you use token annotations they
-    // will appear here to determine why a request is being rejected)
+    // provide information about the obtained token or error (note "approov token -check" can be used to check the
+    // validity of the token), only at debug level as the loggable token carries the device ID
     String isolate = _isRootIsolate ? "root" : "background";
-    Log.d(
-        "$TAG: $isolate updateRequest for $host: ${fetchResult.loggableToken}, ${stopWatch.elapsedMilliseconds}ms");
+    Log.d("$TAG: $isolate updateRequest for ${loggableURL(requestUrl)}: ${fetchResult.loggableToken}, "
+        "${stopWatch.elapsedMilliseconds}ms");
 
-    // if there was a configuration change we fetch a new configuration, which will update
-    // the configuration epoch across all isolates and cause all delegate HttpClient caches to be
-    // cleared since the pins may have changed
+    // if there was a configuration change we fetch a new configuration, which will update the configuration epoch
+    // across all isolates and cause pinning caches to be cleared since the pins may have changed
     if (fetchResult.isConfigChanged) {
       await _fetchConfig();
       Log.d("$TAG: $isolate updateRequest, dynamic configuration update");
     }
 
-    final continueProcessing = await _invokeMutator((mutator) =>
-        mutator.handleInterceptorFetchTokenResult(fetchResult, requestUrl));
-    if (!continueProcessing) {
-      await _invokeMutator((mutator) =>
-          mutator.handleInterceptorProcessedRequest(request, requestMutations));
+    // the token fetch status decides the channel: SUCCESS is a token-protected API, UNPROTECTED_URL a secrets-only
+    // API, UNKNOWN_URL a host not added to Approov and every other status a failure
+    final status = fetchResult.tokenFetchStatus;
+    final tokenProtected = (status == ApproovTokenFetchStatus.SUCCESS);
+    final secretsOnly = (status == ApproovTokenFetchStatus.UNPROTECTED_URL);
+    final failure = !tokenProtected && !secretsOnly && (status != ApproovTokenFetchStatus.UNKNOWN_URL);
+    if (failure && !await _isApproovApiHost(host)) {
+      // a host that is not an Approov API domain is sent untouched, but the hook is still called so that an app's
+      // own mutator may abort the request, while the standard decisions never do
+      final decision = await _callMutatorIgnoringStandard("handleInterceptorFetchTokenResult", decisions,
+          (mutator) => mutator.handleInterceptorFetchTokenResult(fetchResult, requestUrl));
+      if (decision == null) {
+        Log.d("$TAG: handleInterceptorFetchTokenResult: abort ignored for $host, not an Approov API domain");
+      }
+      Log.d("$TAG: Approov token fetch for $host: ${status.name}, not an Approov API domain, proceeding untouched");
+      return;
+    }
+    final proceedWithHeaders = await _callMutator("handleInterceptorFetchTokenResult", decisions,
+        (mutator) => mutator.handleInterceptorFetchTokenResult(fetchResult, requestUrl));
+    if (status == ApproovTokenFetchStatus.UNKNOWN_URL) {
+      // a host not added to Approov has nothing added or substituted, whatever the mutator decided
+      return;
+    }
+    if (failure && !proceedWithHeaders) {
+      Log.d("$TAG: Approov token fetch for $host: ${status.name}, proceeding with no Approov header");
       return;
     }
 
-    final statusFallbackValue = _statusFallbackHeaderValue(fetchResult);
-    _applyTokenFetchResultHeaders(
-      (name, value) =>
-          request.headers.set(name, value, preserveHeaderCase: true),
-      fetchResult,
-      requestMutations,
-    );
-    if (requestMutations.tokenHeaderKey != null &&
-        fetchResult.tokenFetchStatus != ApproovTokenFetchStatus.SUCCESS) {
-      Log.d(
-          "$TAG: $isolate updateRequest fallback token header injected for $host: $statusFallbackValue");
+    // add the token and trace headers on any request the mutator lets proceed with them, where after a failed fetch
+    // the token header holds an empty token or the status, and none on a secrets-only request
+    if (proceedWithHeaders && !secretsOnly) {
+      final tokenHeader = _approovTokenHeader;
+      final tokenPrefix = _approovTokenPrefix;
+      final token = (fetchResult.token.isEmpty && fetchResult.useApproovStatusIfNoToken)
+          ? status.name
+          : fetchResult.token;
+      request.headers.set(tokenHeader, tokenPrefix + token, preserveHeaderCase: true);
+      requestMutations.setTokenHeaderKey(tokenHeader);
+      if (failure) Log.d("$TAG: Approov token fetch for $host: ${status.name}, proceeding with the token header");
+
+      // the trace header is sent whenever the SDK provides a value, even an empty one
+      final traceIDHeader = _approovTraceIDHeader;
+      if ((traceIDHeader != null) && fetchResult.hasTraceID) {
+        request.headers.set(traceIDHeader, fetchResult.traceID, preserveHeaderCase: true);
+        requestMutations.setTraceIDHeaderKey(traceIDHeader);
+      }
     }
 
-    // we now deal with any header substitutions, which may require further fetches but these
-    // should be using cached results
-    for (MapEntry entry in _substitutionHeaders.entries) {
+    // a secure string is only substituted on a token-protected or secrets-only API over https
+    String? noSecureStrings;
+    if (requestUri.scheme != "https") {
+      noSecureStrings = "request is not https";
+    } else if (!tokenProtected && !secretsOnly) {
+      noSecureStrings = "token fetch status ${status.name}";
+    }
+    final warn = (requestUri.scheme != "https") || (status == ApproovTokenFetchStatus.BAD_URL);
+
+    // we now deal with any header substitutions, which may require further fetches but these should be using cached
+    // results; a failed fetch puts its status in place of the placeholder
+    for (final entry in Map<String, String>.from(_substitutionHeaders).entries) {
       String header = entry.key;
       String prefix = entry.value;
       String? value = request.headers.value(header);
-      if ((value != null) &&
-          value.startsWith(prefix) &&
-          (value.length > prefix.length)) {
-        // setup a Completer for the transaction ID we are going to use
-        Completer<dynamic> completer = new Completer<dynamic>();
-        String transactionID = ApproovService.transactionID.toString();
-        ApproovService.transactionID++;
-        _platformTransactions[transactionID] = completer;
-
-        // setup the arguments to perform a request to get the secure string for the header value
-        final Map<String, dynamic> arguments = <String, dynamic>{
-          "transactionID": transactionID,
-          "key": value.substring(prefix.length),
-          "newDef": null,
-          "performCallBack": _isRootIsolate ? "YES" : "NO",
-        };
-
-        // initiate the secure string fetch in the platform layer
-        try {
-          await _invokeFgMethod('fetchSecureString', arguments);
-        } catch (err) {
-          throw ApproovException('$err');
-        }
-
-        // if we are running in a background isolate then we cannot receive callbacks
-        // so we must wait on the result, but we do this in the background channel which
-        // uses a background thread so that we don't block the main thread
-        if (!_isRootIsolate) {
-          final Map<String, dynamic> waitArgs = <String, dynamic>{
-            "transactionID": transactionID,
-          };
-          final results = await _invokeBgMethod('waitForFetchValue', waitArgs);
-          completer.complete(results);
-          _platformTransactions.remove(transactionID);
-        }
-
-        // wait for the secure string fetch to complete
-        ApproovTokenFetchResult secureStringFetchResult;
-        try {
-          Map fetchResultMap = await completer.future;
-          secureStringFetchResult =
-              ApproovTokenFetchResult.fromTokenFetchResultMap(
-            fetchResultMap,
-            requestURL: requestUrl,
-            useApproovStatusIfNoToken: _useApproovStatusIfNoToken,
-          );
-          String isolate = _isRootIsolate ? "root" : "background";
-          Log.d(
-              "$TAG: $isolate updateRequest substituting header $header: ${secureStringFetchResult.tokenFetchStatus.name}");
-        } catch (err) {
-          throw ApproovException('$err');
-        }
-
-        final shouldSubstitute = await _invokeMutator((mutator) =>
-            mutator.handleInterceptorHeaderSubstitutionResult(
-                secureStringFetchResult, header));
-        if (shouldSubstitute &&
-            secureStringFetchResult.tokenFetchStatus ==
-                ApproovTokenFetchStatus.SUCCESS &&
-            secureStringFetchResult.secureString != null) {
-          // substitute the header value
-          final substitutedValue =
-              prefix + secureStringFetchResult.secureString!;
-          request.headers
-              .set(header, substitutedValue, preserveHeaderCase: true);
-          requestMutations.addSubstitutionHeaderKey(header);
-        }
+      if ((value == null) || !value.startsWith(prefix) || (value.length <= prefix.length)) continue;
+      if (noSecureStrings != null) {
+        _logPlaceholderLeft(warn, "Secure string not substituted in header $header: $noSecureStrings, placeholder left");
+        continue;
       }
+      final secureStringFetchResult = await _fetchSecureStringForRequest(value.substring(prefix.length), requestUrl);
+      Log.d("$TAG: $isolate updateRequest substituting header $header: "
+          "${secureStringFetchResult.tokenFetchStatus.name}");
+      final substitute = await _callMutator("handleInterceptorHeaderSubstitutionResult", decisions,
+          (mutator) => mutator.handleInterceptorHeaderSubstitutionResult(secureStringFetchResult, header));
+      final secureString = secureStringFetchResult.secureString;
+      final failureStatus = _failureStatusValue(secureStringFetchResult);
+      if (substitute && (secureString != null)) {
+        if (_isSafeHeaderValue(secureString)) {
+          request.headers.set(header, prefix + secureString, preserveHeaderCase: true);
+          requestMutations.addSubstitutionHeaderKey(header);
+        } else {
+          // a value a header cannot carry leaves the placeholder and is never logged
+          Log.w("$TAG: Secure string not substituted in header $header: invalid character in value, placeholder left");
+        }
+      } else if (failureStatus != null) {
+        Log.d("$TAG: secure string not substituted in header $header: status $failureStatus sent in its place");
+        request.headers.set(header, prefix + failureStatus, preserveHeaderCase: true);
+      } else {
+        Log.d("$TAG: secure string not substituted in header $header: placeholder left");
+      }
+    }
+
+    // we now deal with any query parameter substitutions, except for a redirect target whose query is the server's
+    if (replaceUri != null) {
+      final substitutedUri =
+          await _substituteQueryParams(requestUri, decisions, noSecureStrings, warn, requestMutations);
+      if (!identical(substitutedUri, requestUri)) replaceUri(substitutedUri);
     }
 
     if (_messageSigning != null &&
@@ -1831,8 +2034,8 @@ class ApproovService {
       }
     }
 
-    await _invokeMutator((mutator) =>
-        mutator.handleInterceptorProcessedRequest(request, requestMutations));
+    await _callMutator("handleInterceptorProcessedRequest", decisions,
+        (mutator) => mutator.handleInterceptorProcessedRequest(request, requestMutations));
   }
 
   static Future<void> _applyMessageSigning(
@@ -2256,14 +2459,20 @@ class ApproovService {
 
   /// Prepares an arbitrary transport request with Approov mutation semantics.
   ///
-  /// This is the Dio/HTTP2 equivalent of the private HttpClient request path:
-  /// it runs mutator gates, query substitution, token injection, header
-  /// substitution, message signing, and processed-request callbacks.
+  /// This is the Dio/HTTP2 equivalent of the private HttpClient request path: it runs mutator gates, token
+  /// injection, header and query parameter substitution, message signing, and processed-request callbacks. Every
+  /// hook is called on the mutator of the request, or the current one for a first hop. The query of a redirect hop
+  /// is the server's and is never substituted. Before initialization and in bypass mode the request is returned
+  /// without Approov protection.
+  ///
+  /// @param request is the request to prepare
+  /// @return the prepared request
+  /// @throws ApproovException if the request is to be aborted
   static Future<ApproovPreparedRequest> prepareTransportRequest(
     ApproovTransportRequest request,
   ) async {
-    final preparation =
-        await _prepareRequestForApproov(request.method, request.uri);
+    final preparation = await _prepareRequestForApproov(
+        request.method, request.uri, request.headers, request.mutator);
     final mutableRequest = _ApproovTransportRequestAdapter(
       method: request.method,
       uri: preparation.uri,
@@ -2275,6 +2484,8 @@ class ApproovService {
       request.bodyBytes,
       shouldProcessApproov: preparation.shouldProcessApproov,
       requestMutations: preparation.requestMutations,
+      mutator: preparation.mutator,
+      replaceUri: (request.mutator == null) ? (uri) => mutableRequest.uri = uri : null,
     );
 
     return ApproovPreparedRequest(
@@ -2286,6 +2497,7 @@ class ApproovService {
       shouldProcessApproov: preparation.shouldProcessApproov,
       shouldApplyPinning: preparation.shouldApplyPinning,
       mutations: preparation.requestMutations,
+      mutator: preparation.mutator,
     );
   }
 
@@ -2405,6 +2617,7 @@ class ApproovService {
     _messageSigning = null;
     _installMessageSigningAvailable = true;
     _messageSignatureDeprecationLogged = false;
+    _notInitializedWarned = false;
     _hostCertificates = Map<String, List<Uint8List>?>();
     _approovLoggingLevel = ApproovLogLevel.WARNING;
   }
@@ -2422,6 +2635,7 @@ class _ApproovRequestPreparation {
     required this.shouldProcessApproov,
     required this.shouldApplyPinning,
     required this.requestMutations,
+    required this.mutator,
   });
 
   /// Effective URI after any pre-open substitutions.
@@ -2435,6 +2649,9 @@ class _ApproovRequestPreparation {
 
   /// Mutation tracker passed into later processing callbacks.
   final ApproovRequestMutations requestMutations;
+
+  /// Mutator making the decisions for the request, or null if it is not processed.
+  final ApproovServiceMutator? mutator;
 }
 
 class _ApproovTransportRequestAdapter implements HttpClientRequest {
@@ -2448,7 +2665,7 @@ class _ApproovTransportRequestAdapter implements HttpClientRequest {
   final String method;
 
   @override
-  final Uri uri;
+  Uri uri;
 
   @override
   final _ApproovTransportHeaders headers;
@@ -3261,7 +3478,7 @@ class ApproovHttpClient implements HttpClient {
       String method, String host, int port, String path) async {
     Uri url = Uri(scheme: "https", host: host, port: port, path: path);
     final preparation =
-        await ApproovService._prepareRequestForApproov(method, url);
+        await ApproovService._prepareRequestForApproov(method, url, const {}, null);
     var delegateClient = await _getDelegateHttpClient(
       preparation.uri,
       shouldApplyPinning: preparation.shouldApplyPinning,
@@ -3279,7 +3496,7 @@ class ApproovHttpClient implements HttpClient {
   @override
   Future<HttpClientRequest> openUrl(String method, Uri url) async {
     final preparation =
-        await ApproovService._prepareRequestForApproov(method, url);
+        await ApproovService._prepareRequestForApproov(method, url, const {}, null);
     var delegateClient = await _getDelegateHttpClient(
       preparation.uri,
       shouldApplyPinning: preparation.shouldApplyPinning,
