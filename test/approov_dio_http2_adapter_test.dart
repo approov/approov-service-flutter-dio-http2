@@ -464,6 +464,19 @@ void main() {
     expect(core.pinningUris, [uri, uri]);
   });
 
+  test('pinning cache matches a host regardless of case', () async {
+    final core = _FakeCore();
+    final cache = ApproovHttp2PinningCache(core);
+    final uri = Uri.parse('https://api.example.com/resource');
+
+    final pinned = await cache.prepare(uri, shouldApplyPinning: true);
+    expect(cache.lookup(Uri.parse('https://API.Example.com/other')),
+        same(pinned));
+
+    cache.invalidateHost('API.Example.COM');
+    expect(cache.lookup(uri), isNull);
+  });
+
   test('missing redirect location throws a Dio exception', () async {
     final adapter = ApproovDioHttp2Adapter(
       core: _FakeCore(),

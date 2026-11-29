@@ -45,9 +45,11 @@ class ApproovHttp2PinningCache {
   }
 
   void invalidateHost(String host) {
-    _core.invalidatePinningForHost(host);
-    _cache.removeWhere((key, _) => key.contains('://$host:'));
-    _activeConfig.removeWhere((key, _) => key.contains('://$host:'));
+    // host names are matched regardless of case
+    final normalizedHost = host.toLowerCase();
+    _core.invalidatePinningForHost(normalizedHost);
+    _cache.removeWhere((key, _) => key.contains('://$normalizedHost:'));
+    _activeConfig.removeWhere((key, _) => key.contains('://$normalizedHost:'));
   }
 
   bool handleBadCertificate(
@@ -83,6 +85,6 @@ class ApproovHttp2PinningCache {
 
   String _originKey(Uri uri) {
     final port = uri.hasPort ? uri.port : (uri.scheme == 'https' ? 443 : 80);
-    return '${uri.scheme}://${uri.host}:$port';
+    return '${uri.scheme}://${uri.host.toLowerCase()}:$port';
   }
 }
