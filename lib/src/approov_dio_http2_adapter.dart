@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:io';
 import 'dart:typed_data';
 
 import 'package:dio/dio.dart';
@@ -40,15 +41,27 @@ class ApproovDioHttp2Adapter implements HttpClientAdapter {
     );
     if (http2Adapter != null) {
       _http2Adapter = http2Adapter;
+      _unpinnedHttp2Adapter = http2Adapter;
     } else {
-      _connectionManager = connectionManagerFactory?.call(_configureClient) ??
-          ConnectionManager(
-            idleTimeout: idleTimeout,
-            handshakeTimout: handshakeTimeout,
-            onClientCreate: _configureClient,
-          );
+      // pinned and unpinned requests use separate connection managers, as dio reuses one connection for every
+      // request to an origin and a pinned request must never use a connection made without pinning
+      ConnectionManager createManager(
+        void Function(Uri uri, ClientSetting setting) onClientCreate,
+      ) {
+        return connectionManagerFactory?.call(onClientCreate) ??
+            ConnectionManager(
+              idleTimeout: idleTimeout,
+              handshakeTimout: handshakeTimeout,
+              onClientCreate: onClientCreate,
+            );
+      }
+
       _http2Adapter = Http2Adapter(
-        _connectionManager,
+        createManager(_configureClient),
+        onNotSupported: _handleHttp2NotSupported,
+      );
+      _unpinnedHttp2Adapter = Http2Adapter(
+        createManager(_configureUnpinnedClient),
         onNotSupported: _handleHttp2NotSupported,
       );
     }
@@ -73,8 +86,12 @@ class ApproovDioHttp2Adapter implements HttpClientAdapter {
   final int maxBodyBytesForSigning;
 
   late final ApproovHttp2PinningCache _pinningCache;
-  late final ConnectionManager _connectionManager;
+
+  // the HTTP/2 adapter for requests with a pinned host
   late final HttpClientAdapter _http2Adapter;
+
+  // the HTTP/2 adapter for requests without pinning
+  late final HttpClientAdapter _unpinnedHttp2Adapter;
   late final ApproovDioHttp1FallbackAdapter _http1FallbackAdapter;
   var _closed = false;
 
@@ -97,14 +114,26 @@ class ApproovDioHttp2Adapter implements HttpClientAdapter {
   void close({bool force = false}) {
     _closed = true;
     _http2Adapter.close(force: force);
+    if (!identical(_unpinnedHttp2Adapter, _http2Adapter)) {
+      _unpinnedHttp2Adapter.close(force: force);
+    }
     _http1FallbackAdapter.close(force: force);
   }
 
-  // sets the pinning for a new HTTP/2 connection. A certificate that does not match the pins fails only that
-  // connection: the host pinning is prepared again for the next request and other connections are not affected.
+  // sets the pinning for a new pinned HTTP/2 connection. A certificate that does not match the pins fails only that
+  // connection: the host pinning is prepared again for the next request and other connections are not affected. If
+  // the origin has no pinned config, for instance because its host was invalidated after the request prepared its
+  // pinning, the connection trusts no certificate and fails, and the next request prepares the pinning again.
   void _configureClient(Uri uri, ClientSetting config) {
     final pinning = _pinningCache.lookup(uri);
-    if (pinning == null || pinning.pinningBypassed) return;
+    if ((pinning == null) || !ApproovHttp2PinningCache.isPinned(pinning)) {
+      config.context = SecurityContext(withTrustedRoots: false);
+      config.onBadCertificate = (certificate) {
+        _pinningCache.invalidateHost(uri.host);
+        return false;
+      };
+      return;
+    }
     config.context = pinning.securityContext;
     config.onBadCertificate = (certificate) {
       return _pinningCache.handleBadCertificate(
@@ -123,6 +152,9 @@ class ApproovDioHttp2Adapter implements HttpClientAdapter {
       return approved;
     };
   }
+
+  // leaves a new HTTP/2 connection for a request without pinning on the system trusted roots
+  void _configureUnpinnedClient(Uri uri, ClientSetting config) {}
 
   Future<ResponseBody> _fetchWithManualRedirects(
     RequestOptions initialOptions,
@@ -146,7 +178,9 @@ class ApproovDioHttp2Adapter implements HttpClientAdapter {
       if (redirects.isEmpty) firstHopMutator = attempt.mutator;
       ResponseBody response;
       try {
-        response = await _http2Adapter.fetch(
+        final http2Adapter =
+            attempt.isPinned ? _http2Adapter : _unpinnedHttp2Adapter;
+        response = await http2Adapter.fetch(
           attempt.options,
           attempt.requestStream,
           cancelFuture,
@@ -248,6 +282,7 @@ class ApproovDioHttp2Adapter implements HttpClientAdapter {
           prepared.bodyStream != null,
       replayableBodyBytes: mapped.replayableBodyBytes ?? prepared.bodyBytes,
       mutator: prepared.mutator,
+      isPinned: ApproovHttp2PinningCache.isPinned(pinning),
     );
   }
 
@@ -392,6 +427,7 @@ class _PreparedAttempt {
     required this.hasRequestBody,
     required this.replayableBodyBytes,
     required this.mutator,
+    required this.isPinned,
   });
 
   final RequestOptions options;
@@ -399,6 +435,9 @@ class _PreparedAttempt {
   final bool hasRequestBody;
   final Uint8List? replayableBodyBytes;
   final ApproovServiceMutator? mutator;
+
+  // whether the request must use a pinned connection
+  final bool isPinned;
 }
 
 class _RedirectedRequest {

@@ -8,39 +8,55 @@ class ApproovHttp2PinningCache {
 
   final ApproovTransportCore _core;
   final _cache = <String, ApproovPinningConfig>{};
+
+  // the latest pinned config prepared for each origin, used for a new pinned connection. It is not cleared when
+  // the config epoch changes, so that a request prepared just before the change still finds its pinning.
   final _activeConfig = <String, ApproovPinningConfig>{};
   int _seenConfigEpoch = -1;
+
+  /// Determines if a pinning config restricts the certificates of its host to a pinning security context.
+  ///
+  /// @param pinning is the pinning config to check
+  /// @return true if the connection must use the pinning security context
+  static bool isPinned(ApproovPinningConfig pinning) {
+    return !pinning.pinningBypassed &&
+        !pinning.forceNoConnection &&
+        (pinning.securityContext != null);
+  }
 
   Future<ApproovPinningConfig> prepare(
     Uri uri, {
     required bool shouldApplyPinning,
   }) async {
     _clearIfEpochChanged();
+
+    // a bypassed request never changes the pinning of its origin
     if (!shouldApplyPinning) {
-      final bypassed = ApproovPinningConfig.bypassed(
+      return ApproovPinningConfig.bypassed(
         configEpoch: _core.currentConfigEpoch,
       );
-      _activeConfig[_originKey(uri)] = bypassed;
-      return bypassed;
     }
 
     final key = _key(uri, shouldApplyPinning: shouldApplyPinning);
     final cached = _cache[key];
     if (cached != null && cached.configEpoch == _core.currentConfigEpoch) {
-      _activeConfig[_originKey(uri)] = cached;
+      if (isPinned(cached)) _activeConfig[_originKey(uri)] = cached;
       return cached;
     }
 
     final prepared = await _core.preparePinningForUri(uri);
-    _activeConfig[_originKey(uri)] = prepared;
+    if (isPinned(prepared)) _activeConfig[_originKey(uri)] = prepared;
     if (!prepared.forceNoConnection) {
       _cache[key] = prepared;
     }
     return prepared;
   }
 
+  /// Gets the latest pinned config prepared for the origin of a URI.
+  ///
+  /// @param uri is the URI to get the pinning for
+  /// @return the pinned config, or null if there is none, for instance after the host was invalidated
   ApproovPinningConfig? lookup(Uri uri) {
-    _clearIfEpochChanged();
     return _activeConfig[_originKey(uri)];
   }
 
@@ -76,7 +92,6 @@ class ApproovHttp2PinningCache {
     final epoch = _core.currentConfigEpoch;
     if (_seenConfigEpoch != epoch) {
       _cache.clear();
-      _activeConfig.clear();
       _seenConfigEpoch = epoch;
     }
   }

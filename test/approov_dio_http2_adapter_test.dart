@@ -551,7 +551,7 @@ void main() {
     expect(http2.requests, hasLength(1));
   });
 
-  test('pinning cache lookup follows latest bypass decision', () async {
+  test('a bypassed request keeps the pinning of its origin', () async {
     final core = _FakeCore();
     final cache = ApproovHttp2PinningCache(core);
     final uri = Uri.parse('https://api.example.com/resource');
@@ -560,9 +560,12 @@ void main() {
     expect(pinned.pinningBypassed, isFalse);
     expect(cache.lookup(uri), same(pinned));
 
-    final bypassed = await cache.prepare(uri, shouldApplyPinning: false);
+    final bypassed = await cache.prepare(
+      Uri.parse('https://api.example.com/other'),
+      shouldApplyPinning: false,
+    );
     expect(bypassed.pinningBypassed, isTrue);
-    expect(cache.lookup(uri), same(bypassed));
+    expect(cache.lookup(uri), same(pinned));
     expect(core.pinningUris, [uri]);
 
     final repinned = await cache.prepare(uri, shouldApplyPinning: true);
@@ -613,6 +616,7 @@ void main() {
       pinning: (uri, epoch, forceNoConnection) => ApproovPinningConfig(
         configEpoch: epoch,
         forceNoConnection: forceNoConnection,
+        securityContext: SecurityContext(withTrustedRoots: false),
         badCertificateCallback: (certificate, host, port) {
           callbackCalls.add('$host:$port');
           return true;
@@ -723,33 +727,49 @@ void main() {
 
   test('certificate pin mismatch fails only that connection', () async {
     final core = _FakeCore();
-    late _FakeConnectionManager manager;
+    final managers = <_FakeConnectionManager>[];
     final adapter = ApproovDioHttp2Adapter(
       core: core,
-      connectionManagerFactory: (onClientCreate) =>
-          manager = _FakeConnectionManager(onClientCreate, core.pinnedContexts),
+      connectionManagerFactory: (onClientCreate) {
+        final manager =
+            _FakeConnectionManager(onClientCreate, core.pinnedContexts);
+        managers.add(manager);
+        return manager;
+      },
     );
-    manager.mismatchHosts.add('a.example.com');
+    void setMismatch(bool mismatch) {
+      for (final manager in managers) {
+        if (mismatch) {
+          manager.mismatchHosts.add('a.example.com');
+        } else {
+          manager.mismatchHosts.clear();
+        }
+      }
+    }
+
+    List<Uri> reachedUris() =>
+        managers.expand((manager) => manager.reachedUris).toList();
+    setMismatch(true);
 
     await expectLater(
       adapter.fetch(_options('GET', 'https://a.example.com/one'), null, null),
       throwsA(anything),
     );
-    expect(manager.reachedUris, isEmpty);
+    expect(reachedUris(), isEmpty);
     expect(core.invalidatedHosts, ['a.example.com']);
 
     await expectLater(
       adapter.fetch(_options('GET', 'https://b.example.com/two'), null, null),
       throwsA(isA<DioException>()),
     );
-    manager.mismatchHosts.clear();
+    setMismatch(false);
     await expectLater(
       adapter.fetch(_options('GET', 'https://a.example.com/one'), null, null),
       throwsA(isA<DioException>()),
     );
 
-    expect(manager.closeCalls, 0);
-    expect(manager.reachedUris, [
+    expect(managers.map((manager) => manager.closeCalls), everyElement(0));
+    expect(reachedUris(), [
       Uri.parse('https://b.example.com/two'),
       Uri.parse('https://a.example.com/one'),
     ]);
@@ -758,6 +778,118 @@ void main() {
       Uri.parse('https://b.example.com/two'),
       Uri.parse('https://a.example.com/one'),
     ]);
+  });
+
+  test('a new connection keeps its pinning when the config epoch changes',
+      () async {
+    final core = _FakeCore();
+    final managers = <_FakeConnectionManager>[];
+    final adapter = ApproovDioHttp2Adapter(
+      core: core,
+      connectionManagerFactory: (onClientCreate) {
+        final manager =
+            _FakeConnectionManager(onClientCreate, core.pinnedContexts);
+        // another request moves the config epoch on after this one has prepared its pinning
+        manager.beforeConnect = () => core.currentConfigEpoch = 2;
+        managers.add(manager);
+        return manager;
+      },
+    );
+
+    await expectLater(
+      adapter.fetch(_options('GET', 'https://api.example.com/one'), null, null),
+      throwsA(isA<DioException>()),
+    );
+
+    final settings = managers.expand((manager) => manager.settings).toList();
+    expect(settings, hasLength(1));
+    expect(settings.single.context, same(core.pinnedContexts.single));
+  });
+
+  test('a new connection fails closed when its host was invalidated',
+      () async {
+    final core = _FakeCore();
+    final managers = <_FakeConnectionManager>[];
+    final adapter = ApproovDioHttp2Adapter(
+      core: core,
+      connectionManagerFactory: (onClientCreate) {
+        final manager =
+            _FakeConnectionManager(onClientCreate, core.pinnedContexts);
+        // another connection to the host is rejected for a pin mismatch after this request has prepared its pinning
+        manager.beforeConnect = () {
+          final other = ClientSetting();
+          onClientCreate(Uri.parse('https://api.example.com/'), other);
+          other.onBadCertificate?.call(_FakeCertificate());
+        };
+        managers.add(manager);
+        return manager;
+      },
+    );
+
+    await expectLater(
+      adapter.fetch(_options('GET', 'https://api.example.com/one'), null, null),
+      throwsA(anything),
+    );
+
+    final settings = managers.expand((manager) => manager.settings).toList();
+    expect(settings, hasLength(1));
+    final setting = settings.single;
+    expect(setting.context, isNotNull);
+    expect(core.pinnedContexts, isNot(contains(same(setting.context))));
+    expect(setting.onBadCertificate?.call(_FakeCertificate()), isFalse);
+    expect(managers.expand((manager) => manager.reachedUris), isEmpty);
+
+    // the next request prepares the pinning again and gets a pinned connection
+    for (final manager in managers) {
+      manager.beforeConnect = null;
+    }
+    await expectLater(
+      adapter.fetch(_options('GET', 'https://api.example.com/two'), null, null),
+      throwsA(isA<DioException>()),
+    );
+    expect(core.pinningUris, hasLength(2));
+    final used = managers.expand((manager) => manager.used).toList();
+    expect(used, hasLength(1));
+    expect(used.single.$2.context, same(core.pinnedContexts.last));
+  });
+
+  test('pinned and bypassed requests to one origin use separate connections',
+      () async {
+    final core = _FakeCore(
+      prepare: (request) => ApproovPreparedRequest.fromRequest(
+        request,
+        shouldApplyPinning: request.uri.path != '/unpinned',
+      ),
+    );
+    final managers = <_FakeConnectionManager>[];
+    final adapter = ApproovDioHttp2Adapter(
+      core: core,
+      connectionManagerFactory: (onClientCreate) {
+        final manager =
+            _FakeConnectionManager(onClientCreate, core.pinnedContexts);
+        managers.add(manager);
+        return manager;
+      },
+    );
+
+    for (final path in ['/unpinned', '/pinned', '/unpinned', '/pinned']) {
+      await expectLater(
+        adapter.fetch(
+            _options('GET', 'https://api.example.com$path'), null, null),
+        throwsA(isA<DioException>()),
+      );
+    }
+
+    final used = managers.expand((manager) => manager.used).toList();
+    expect(used, hasLength(4));
+    for (final (options, setting) in used) {
+      if (options.uri.path == '/pinned') {
+        expect(setting.context, same(core.pinnedContexts.single));
+      } else {
+        expect(setting.context, isNull);
+      }
+    }
+    expect(core.pinningUris, [Uri.parse('https://api.example.com/pinned')]);
   });
 
   test('cancel future is passed to delegate transport', () async {
@@ -917,10 +1049,6 @@ class _FakeConnectionManager implements ConnectionManager {
   final _connections = <String, ClientSetting>{};
   var closeCalls = 0;
   var _closed = false;
-
-  // onClientCreate gives the setting for a new connection to the uri
-  void Function(Uri uri, ClientSetting setting) get onClientCreate =>
-      _onClientCreate;
 
   @override
   Future<Never> getConnection(
