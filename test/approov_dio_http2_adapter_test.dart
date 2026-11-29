@@ -439,7 +439,7 @@ void main() {
     ]);
   });
 
-  test('fail streaming body digest policy rejects before preparation',
+  test('fail streaming body digest policy buffers a body within the limit',
       () async {
     final core = _FakeCore();
     final http2 = _RecordingAdapter([
@@ -448,18 +448,57 @@ void main() {
     final adapter = ApproovDioHttp2Adapter(
       core: core,
       http2Adapter: http2,
+      maxBodyBytesForSigning: 3,
       bodySigningPolicy:
           ApproovBodySigningPolicy.failIfBodyDigestRequiredAndStreaming,
     );
 
+    final response = await adapter.fetch(
+      _options('POST', 'https://api.example.com/upload'),
+      Stream<Uint8List>.fromIterable([
+        Uint8List.fromList([1, 2]),
+        Uint8List.fromList([3]),
+      ]),
+      null,
+    );
+
+    expect(response.statusCode, 200);
+    expect(core.requests.single.bodyBytes, [1, 2, 3]);
+    expect(core.requests.single.bodyIsStreaming, isFalse);
+    expect(await http2.bodies.single!.toList(), [
+      Uint8List.fromList([1, 2, 3]),
+    ]);
+  });
+
+  test('fail streaming body digest policy rejects a body over the limit',
+      () async {
+    final core = _FakeCore();
+    final http2 = _RecordingAdapter([
+      ResponseBody.fromString('ok', 200),
+    ]);
+    final adapter = ApproovDioHttp2Adapter(
+      core: core,
+      http2Adapter: http2,
+      maxBodyBytesForSigning: 2,
+      bodySigningPolicy:
+          ApproovBodySigningPolicy.failIfBodyDigestRequiredAndStreaming,
+    );
+    var cancelled = false;
+    final controller = StreamController<Uint8List>(
+      onCancel: () => cancelled = true,
+    );
+    controller.add(Uint8List.fromList([1, 2]));
+    controller.add(Uint8List.fromList([3]));
+
     await expectLater(
       adapter.fetch(
         _options('POST', 'https://api.example.com/upload'),
-        Stream<Uint8List>.value(Uint8List.fromList([1])),
+        controller.stream,
         null,
       ),
       throwsA(isA<DioException>()),
     );
+    expect(cancelled, isTrue);
     expect(core.requests, isEmpty);
     expect(http2.requests, isEmpty);
   });
