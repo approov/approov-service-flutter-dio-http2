@@ -17,7 +17,7 @@
 * OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 */
 
-#import "ApproovDioHttp2Plugin.h"
+#import "./include/approov_service_flutter_dio_http2/ApproovDioHttp2Plugin.h"
 #import "Approov/Approov.h"
 
 // Timeout in seconds for a getting the host certificates
