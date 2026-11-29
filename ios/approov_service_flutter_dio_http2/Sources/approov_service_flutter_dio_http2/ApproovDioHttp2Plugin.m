@@ -100,6 +100,19 @@ static const NSTimeInterval FETCH_CERTIFICATES_TIMEOUT = 3;
 // see interface for documentation
 - (void)fetchWithURL:(NSURL *_Nonnull)url
 {
+    // only an https URL presents certificates, so do not send a request for any other scheme
+    if ((url.scheme == nil) || ([url.scheme caseInsensitiveCompare:@"https"] != NSOrderedSame)) {
+        _results[@"TransactionID"] = _transactionID;
+        _results[@"Error"] = @"Host certificates are only available for an https URL";
+        dispatch_group_leave(_group);
+        if (_channel != nil) {
+            dispatch_async(dispatch_get_main_queue(), ^{
+                [self->_channel invokeMethod:@"response" arguments:self->_results];
+            });
+        }
+        return;
+    }
+
     // create the request
     NSMutableURLRequest *certFetchRequest = [NSMutableURLRequest requestWithURL:url];
     [certFetchRequest setTimeoutInterval:FETCH_CERTIFICATES_TIMEOUT];

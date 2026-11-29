@@ -94,6 +94,10 @@ public class ApproovDioHttp2Plugin implements FlutterPlugin, MethodCallHandler {
     @Override
     public void run() {
       try {
+        // only an https URL presents certificates, so do not connect for any other scheme
+        if (!"https".equalsIgnoreCase(url.getProtocol()))
+          throw new IllegalArgumentException("Host certificates are only available for an https URL");
+
         // create the connection
         HttpsURLConnection connection = (HttpsURLConnection) url.openConnection();
         connection.setConnectTimeout(FETCH_CERTIFICATES_TIMEOUT_MS);
