@@ -678,3 +678,48 @@ class ApproovMessageSigning {
     return factoryFor(uri)?.getAlgs() ?? <String>[algES256];
   }
 }
+
+/// Converts an ASN.1 DER encoded ECDSA P-256 signature, as the SDK returns the install message signature, to
+/// the raw 64 byte r||s form that ecdsa-p256-sha256 requires. Only the canonical DER encoding is accepted: a
+/// SEQUENCE with a short form length of exactly two minimal positive INTEGERs, each at most 32 bytes after
+/// any sign byte, and nothing after the SEQUENCE.
+///
+/// @param der is the DER encoded signature
+/// @return the raw r||s signature, or null if der is not a canonical DER ES256 signature
+Uint8List? es256DerToRaw(Uint8List der) {
+  // the SEQUENCE header, where the content is never longer than 70 bytes so only the short form is minimal
+  if ((der.length < 2) ||
+      (der[0] != 0x30) ||
+      (der[1] >= 0x80) ||
+      (der[1] != der.length - 2)) {
+    return null;
+  }
+  final raw = Uint8List(64);
+  var offset = 2;
+  for (var i = 0; i < 2; i++) {
+    // the INTEGER header, with a short form length of at least one byte
+    if ((offset + 2 > der.length) || (der[offset] != 0x02)) return null;
+    final length = der[offset + 1];
+    offset += 2;
+    if ((length == 0) || (length >= 0x80) || (offset + length > der.length)) {
+      return null;
+    }
+
+    // the value must be positive and minimal, so a leading zero byte is only present to clear the sign bit
+    var start = offset;
+    final end = offset + length;
+    if ((der[start] & 0x80) != 0) return null;
+    if (der[start] == 0) {
+      if ((length > 1) && ((der[start + 1] & 0x80) == 0)) return null;
+      if (length > 1) start++;
+    }
+    if (end - start > 32) return null;
+
+    // place the value right aligned in its 32 byte half
+    final half = i * 32;
+    raw.setRange(half + 32 - (end - start), half + 32, der, start);
+    offset = end;
+  }
+  if (offset != der.length) return null;
+  return raw;
+}
