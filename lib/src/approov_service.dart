@@ -1263,6 +1263,9 @@ class ApproovService {
   /// clock. This never throws.
   ///
   /// @return the current time in milliseconds since the epoch
+  // true once a fall back to the device clock in getServerAdjustedCurrentTimeMS has been logged as a warning
+  static bool _serverTimeFallbackLogged = false;
+
   static Future<int> getServerAdjustedCurrentTimeMS() async {
     // the device clock is used without a native call unless Approov protection is enabled
     final futureInitialization = _futureInitialization;
@@ -1274,13 +1277,22 @@ class ApproovService {
     }
     if (!_isApproovEnabled) return DateTime.now().millisecondsSinceEpoch;
 
-    // any SDK failure or a time that is not positive falls back to the device clock
+    // any SDK failure or a time that is not positive falls back to the device clock. The channel is called
+    // directly, as each signed request calls this and a failure is logged as a warning once only.
+    String reason;
     try {
-      final time = await _invokeFgMethod<dynamic>('getServerAdjustedCurrentTimeMS');
+      final time = await _fgChannel.invokeMethod<dynamic>('getServerAdjustedCurrentTimeMS');
       if ((time is int) && (time > 0)) return time;
-      Log.d("$TAG: getServerAdjustedCurrentTimeMS: no server time, using the device clock");
+      reason = "no server time";
     } catch (err) {
-      Log.w("$TAG: getServerAdjustedCurrentTimeMS: $err, using the device clock");
+      reason = "$err";
+    }
+    final message = "$TAG: getServerAdjustedCurrentTimeMS: $reason, using the device clock";
+    if (_serverTimeFallbackLogged) {
+      Log.d(message);
+    } else {
+      _serverTimeFallbackLogged = true;
+      Log.w(message);
     }
     return DateTime.now().millisecondsSinceEpoch;
   }
@@ -2541,6 +2553,7 @@ class ApproovService {
 
   @visibleForTesting
   static void resetForTesting() {
+    _serverTimeFallbackLogged = false;
     _isInitialized = false;
     _isApproovEnabled = false;
     _initialConfig = null;
