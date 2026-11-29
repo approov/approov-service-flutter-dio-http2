@@ -221,7 +221,17 @@ void main() {
   });
 
   test('setLoggingLevel updates active level', () {
+    expect(ApproovService.getLoggingLevel(), ApproovLogLevel.WARNING);
+
+    ApproovService.setLoggingLevel(ApproovLogLevel.DEBUG);
+    expect(ApproovService.getLoggingLevel(), ApproovLogLevel.DEBUG);
+
+    ApproovService.setLoggingLevel(ApproovLogLevel.INFO);
+    expect(ApproovService.getLoggingLevel(), ApproovLogLevel.INFO);
+
+    // ignore: deprecated_member_use
     ApproovService.setLoggingLevel(ApproovLogLevel.TRACE);
+    // ignore: deprecated_member_use
     expect(ApproovService.getLoggingLevel(), ApproovLogLevel.TRACE);
 
     ApproovService.setLoggingLevel(ApproovLogLevel.ERROR);

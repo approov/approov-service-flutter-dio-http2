@@ -60,8 +60,18 @@ export 'request_mutator.dart'
 /// - [OFF]: disables all package logging output.
 /// - [ERROR]: logs only errors.
 /// - [WARNING]: logs warnings and errors.
-/// - [TRACE]: enables detailed service-layer tracing.
-enum ApproovLogLevel { OFF, ERROR, WARNING, TRACE }
+/// - [INFO]: adds information lines.
+/// - [DEBUG]: adds the debug lines, including the loggable token of each request.
+/// - [TRACE]: the same as [DEBUG].
+enum ApproovLogLevel {
+  OFF,
+  ERROR,
+  WARNING,
+  INFO,
+  DEBUG,
+  @Deprecated('Use DEBUG')
+  TRACE
+}
 
 ApproovLogLevel _approovLoggingLevel = ApproovLogLevel.WARNING;
 
@@ -75,7 +85,10 @@ class _ApproovLogFilter extends LogFilter {
         return event.level.index >= Level.error.index;
       case ApproovLogLevel.WARNING:
         return event.level.index >= Level.warning.index;
-      case ApproovLogLevel.TRACE:
+      case ApproovLogLevel.INFO:
+        return event.level.index >= Level.info.index;
+      default:
+        // DEBUG and TRACE write every line
         return true;
     }
   }
@@ -245,6 +258,7 @@ class ApproovService {
       if (_isSensitiveLogField(fieldName)) {
         return "<redacted len=${value.length}>";
       }
+      if (fieldName?.toLowerCase() == "url") return loggableURL(value);
       if (value.length > _maxTraceLogStringLength) {
         return "${value.substring(0, _maxTraceLogStringLength)}...(${value.length} chars)";
       }
@@ -643,8 +657,9 @@ class ApproovService {
 
   /// Sets service-layer logging level.
   ///
-  /// This controls all logging emitted by this package. Set [ApproovLogLevel.TRACE]
-  /// when collecting diagnostics for customer issues.
+  /// This controls all logging emitted by this package. The default is [ApproovLogLevel.WARNING]. Set
+  /// [ApproovLogLevel.DEBUG] when collecting diagnostics, which also logs the loggable token of each request.
+  /// Note that the logging of the Approov SDK itself is not affected.
   ///
   /// @param level is the desired service-layer logging level
   static void setLoggingLevel(ApproovLogLevel level) {
@@ -1062,7 +1077,7 @@ class ApproovService {
       Log.i("$TAG: getLastARC: $arc");
       return arc;
     } on ApproovException catch (e) {
-      debugPrint('$TAG: getLastARC Approov error: $e');
+      Log.w("$TAG: getLastARC: $e");
       return "";
     } catch (err) {
       Log.e("$TAG: getLastARC exception $err");
@@ -1156,7 +1171,7 @@ class ApproovService {
     // fetch the Approov token
     ApproovTokenFetchResult fetchResult = await _fetchApproovToken(url);
     String isolate = _isRootIsolate ? "root" : "background";
-    Log.d("$TAG: $isolate fetchToken for $url: ${fetchResult.loggableToken}");
+    Log.d("$TAG: $isolate fetchToken for ${loggableURL(url)}: ${fetchResult.loggableToken}");
 
     await _invokeMutator(
         (mutator) => mutator.handleFetchTokenResult(fetchResult));
@@ -1839,7 +1854,7 @@ class ApproovService {
 
     final params = messageSigning.buildParametersFor(request.uri, context);
     if (params == null) {
-      Log.d("$TAG: no message signing parameters for ${request.uri}");
+      Log.d("$TAG: no message signing parameters for ${loggableURL(request.uri.toString())}");
       return;
     }
 
@@ -1861,7 +1876,7 @@ class ApproovService {
     }
     if (signature.isEmpty) {
       Log.d(
-          "$TAG: message signing returned empty signature for ${request.uri}");
+          "$TAG: message signing returned empty signature for ${loggableURL(request.uri.toString())}");
       return;
     }
 
@@ -2071,7 +2086,7 @@ class ApproovService {
       // certificates are not cached so we need to fetch them
       await _requireInitialized();
       String isolate = _isRootIsolate ? "root" : "background";
-      Log.d("$TAG: $isolate fetching host certificates for ${url}");
+      Log.d("$TAG: $isolate fetching host certificates for ${loggableURL(url.toString())}");
       try {
         // setup a Completer for the transaction ID we are going to use
         Completer<dynamic> completer = new Completer<dynamic>();
@@ -2338,7 +2353,7 @@ class ApproovService {
 
     final hostCerts = await futureHostCerts;
     if (hostCerts == null) {
-      Log.d("$TAG: $isolate cannot get certificates by probing $uri");
+      Log.d("$TAG: $isolate cannot get certificates by probing ${uri.host}");
       return ApproovPinningConfig(
         configEpoch: _configEpoch,
         forceNoConnection: true,
@@ -3074,7 +3089,7 @@ class ApproovHttpClient implements HttpClient {
     // get the fetched certificates and just force a no connection if they couldn't be obtained
     List<Uint8List>? hostCerts = await futureHostCerts;
     if (hostCerts == null) {
-      Log.d("$TAG: $isolate cannot get certificates by probing $url");
+      Log.d("$TAG: $isolate cannot get certificates by probing ${url.host}");
       return null;
     }
 
