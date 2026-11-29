@@ -13,7 +13,7 @@ Entries marked **Breaking** need a source change. See [Upgrading from 3.5.x](REA
 - `ApproovDefaultMessageSigning.combined([decisions])` gives a signer that adds the install and the account signature. Install it with `setServiceMutator`. See [message signing](ADVANCED.md#message-signing).
 - `SignatureParametersFactory.setUseInstallAndAccountMessageSigning()`, `getAlgs()`, `setAddApproovTraceIDHeader(bool)` and `generateCombinedFactory()`.
 - `RequiredBodyDigestException` and `UnsupportedSignatureAlgorithmException`, the only signing failures that fail a request. The request fails with an `ApproovException` whose new `error` field holds one of them.
-- `ApproovService.getServerAdjustedCurrentTimeMS()`, the current time corrected to the clock of the Approov servers. Signatures take `created` and `expires` from it.
+- `ApproovService.getServerAdjustedCurrentTimeMS()`, the current time corrected to the clock of the Approov servers. Signatures take `created` and `expires` from it. It throws `ApproovException` before `initialize` and in bypass mode, as `fetchToken` does.
 - `ApproovService.setInstallAttributes(String)`.
 - The names that all Approov packages use: `setTokenHeader`, `getTokenHeader`, `getTokenPrefix`, `setTraceIDHeader`, `getTraceIDHeader`, `isApproovServiceEnabled` and `isApproovProtectionEnabled`.
 - `ApproovLogLevel.INFO` and `ApproovLogLevel.DEBUG`. The default stays `WARNING`. The loggable token is logged at `DEBUG` only.

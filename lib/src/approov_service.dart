@@ -1260,14 +1260,32 @@ class ApproovService {
 
   /// Gets the current time in milliseconds since the epoch, adjusted to the Approov servers' clock. Before the
   /// first attestation it is the device clock. Use it for timestamps of your own that your backend compares with
-  /// its clock. Before initialization, in bypass mode or if the server time is not available, it is the device
-  /// clock. This never throws.
+  /// its clock.
   ///
   /// @return the current time in milliseconds since the epoch
-  // true once a fall back to the device clock in getServerAdjustedCurrentTimeMS has been logged as a warning
+  /// @throws ApproovException if Approov protection is not enabled or the SDK gives no time
+  static Future<int> getServerAdjustedCurrentTimeMS() async {
+    await _requireInitialized();
+    if (!_isApproovEnabled) {
+      throw ApproovException("getServerAdjustedCurrentTimeMS: Approov is not enabled");
+    }
+    dynamic time;
+    try {
+      time = await _invokeFgMethod<dynamic>('getServerAdjustedCurrentTimeMS');
+    } catch (err) {
+      throw ApproovException("getServerAdjustedCurrentTimeMS: $err");
+    }
+    if ((time is int) && (time > 0)) return time;
+    throw ApproovException("getServerAdjustedCurrentTimeMS: no server time");
+  }
+
+  // true once a fall back to the device clock in _signatureTimeMS has been logged as a warning
   static bool _serverTimeFallbackLogged = false;
 
-  static Future<int> getServerAdjustedCurrentTimeMS() async {
+  /// Gets the time for a message signature: the server adjusted time, or the device clock if it is not available.
+  ///
+  /// @return the current time in milliseconds since the epoch
+  static Future<int> _signatureTimeMS() async {
     // the device clock is used without a native call unless Approov protection is enabled
     final futureInitialization = _futureInitialization;
     if (futureInitialization == null) return DateTime.now().millisecondsSinceEpoch;
@@ -2091,7 +2109,7 @@ class ApproovService {
       bodyBytes: pendingBodyBytes,
       tokenHeaderName: changes.tokenHeaderKey,
       traceIDHeaderName: changes.traceIDHeaderKey,
-      signatureTimeMs: await getServerAdjustedCurrentTimeMS(),
+      signatureTimeMs: await _signatureTimeMS(),
       onSetHeader: (name, value) => staged.add(() => request.headers.set(name, value, preserveHeaderCase: true)),
       onAddHeader: (name, value) => staged.add(() => request.headers.add(name, value, preserveHeaderCase: true)),
     );

@@ -8,7 +8,7 @@ import 'package:approov_service_flutter_dio_http2/approov_service_flutter_dio_ht
 
 All methods of `ApproovService` are static. [ADVANCED.md](ADVANCED.md) tells what the package does with a request.
 
-Each method that calls the Approov SDK waits for any `initialize` in progress. Before `initialize`, and in [bypass mode](ADVANCED.md#bypass-initialization), it throws `ApproovException` with the message `<method>: Approov is not enabled`. These methods are `setDevKey`, `precheck`, `getDeviceID`, `setDataHashInToken`, `fetchToken`, `getMessageSignature`, `getAccountMessageSignature`, `getInstallMessageSignature`, `setInstallAttributes`, `fetchSecureString` and `fetchCustomJWT`.
+Each method that calls the Approov SDK waits for any `initialize` in progress. Before `initialize`, and in [bypass mode](ADVANCED.md#bypass-initialization), it throws `ApproovException` with the message `<method>: Approov is not enabled`. These methods are `setDevKey`, `precheck`, `getDeviceID`, `setDataHashInToken`, `fetchToken`, `getMessageSignature`, `getAccountMessageSignature`, `getInstallMessageSignature`, `getServerAdjustedCurrentTimeMS`, `setInstallAttributes`, `fetchSecureString` and `fetchCustomJWT`.
 
 The exceptions:
 
@@ -210,7 +210,7 @@ Use `getAccountMessageSignature`.
 static Future<int> getServerAdjustedCurrentTimeMS()
 ```
 
-Returns the current time in milliseconds since the epoch, corrected to the clock of the Approov servers. Before `initialize`, in bypass mode or on an error, it returns the device time. It never throws.
+Returns the current time in milliseconds since the epoch, corrected to the clock of the Approov servers. Throws `ApproovException` if the SDK gives no time.
 
 ### Attestation
 

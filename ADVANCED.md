@@ -146,7 +146,7 @@ For each other failure, the package leaves out the signature that it cannot prod
 
 ### Time
 
-The `created` and `expires` parameters come from `ApproovService.getServerAdjustedCurrentTimeMS()`. This is the device time corrected to the clock of the Approov servers. Before `initialize`, in bypass mode or on an error, it is the device time.
+The `created` and `expires` parameters come from `ApproovService.getServerAdjustedCurrentTimeMS()`. This is the device time corrected to the clock of the Approov servers. If the SDK gives no time, the signature uses the device time and the package logs one warning.
 
 ### What is signed
 

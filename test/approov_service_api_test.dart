@@ -162,19 +162,16 @@ void main() {
   });
 
   group('getServerAdjustedCurrentTimeMS', () {
-    test('uses the device clock with no native call before initialize',
-        () async {
-      final before = DateTime.now().millisecondsSinceEpoch;
-      final time = await ApproovService.getServerAdjustedCurrentTimeMS();
-      expect(time, greaterThanOrEqualTo(before));
+    test('throws with no native call before initialize', () async {
+      await expectLater(ApproovService.getServerAdjustedCurrentTimeMS(),
+          throwsA(isA<ApproovException>()));
       expect(callsTo('getServerAdjustedCurrentTimeMS'), isEmpty);
     });
 
-    test('uses the device clock with no native call in bypass mode', () async {
+    test('throws with no native call in bypass mode', () async {
       await ApproovService.initialize('');
-      final before = DateTime.now().millisecondsSinceEpoch;
-      final time = await ApproovService.getServerAdjustedCurrentTimeMS();
-      expect(time, greaterThanOrEqualTo(before));
+      await expectLater(ApproovService.getServerAdjustedCurrentTimeMS(),
+          throwsA(isA<ApproovException>()));
       expect(callsTo('getServerAdjustedCurrentTimeMS'), isEmpty);
     });
 
@@ -186,8 +183,7 @@ void main() {
           isNull);
     });
 
-    test('falls back to the device clock for null, zero or an error',
-        () async {
+    test('throws for null, zero or an SDK error', () async {
       await ApproovService.initialize('config');
       for (final value in <Object?>[
         null,
@@ -196,9 +192,9 @@ void main() {
         PlatformException(code: 'ERROR'),
       ]) {
         serverTime = value;
-        final before = DateTime.now().millisecondsSinceEpoch;
-        final time = await ApproovService.getServerAdjustedCurrentTimeMS();
-        expect(time, greaterThanOrEqualTo(before), reason: '$value');
+        await expectLater(ApproovService.getServerAdjustedCurrentTimeMS(),
+            throwsA(isA<ApproovException>()),
+            reason: '$value');
       }
     });
   });

@@ -54,7 +54,7 @@ class SigningPlatform {
   Object? installError;
   String? account = base64Encode(accountSignature);
   Object? accountError;
-  int time = 1700000000000;
+  Object? time = 1700000000000;
   Object? timeError;
   int timeCalls = 0;
   final List<String> installMessages = [];
@@ -311,15 +311,32 @@ void main() {
 
   test('the signature time falls back to the device clock', () async {
     ApproovService.setServiceMutator(ApproovDefaultMessageSigning.combined());
-    signing.timeError = PlatformException(code: 'time');
-    final before = DateTime.now().millisecondsSinceEpoch ~/ 1000;
-    final prepared = await ApproovService.prepareTransportRequest(
-        transportRequest('https://api.example.com/p'));
-    final after = DateTime.now().millisecondsSinceEpoch ~/ 1000;
-    final created = int.parse(RegExp(r'created=(\d+)')
-        .firstMatch(header(prepared, 'Signature-Input')!)!
-        .group(1)!);
-    expect(created, inInclusiveRange(before, after));
+    for (final value in <Object?>[
+      null,
+      0,
+      -5,
+      PlatformException(code: 'time'),
+    ]) {
+      if (value is PlatformException) {
+        signing.timeError = value;
+      } else {
+        signing.time = value;
+      }
+      final before = DateTime.now().millisecondsSinceEpoch ~/ 1000;
+      final prepared = await ApproovService.prepareTransportRequest(
+          transportRequest('https://api.example.com/p'));
+      final after = DateTime.now().millisecondsSinceEpoch ~/ 1000;
+      final created = int.parse(RegExp(r'created=(\d+)')
+          .firstMatch(header(prepared, 'Signature-Input')!)!
+          .group(1)!);
+      expect(created, inInclusiveRange(before, after), reason: '$value');
+    }
+    // the fall back is logged as a warning once, and later at debug level
+    final timeLogs = logs
+        .where((e) => '${e.message}'.contains('getServerAdjustedCurrentTimeMS'))
+        .map((e) => e.level.name)
+        .toList();
+    expect(timeLogs, ['warning', 'debug', 'debug', 'debug']);
   });
 
   test('a malformed install signature is left out and logged once', () async {
