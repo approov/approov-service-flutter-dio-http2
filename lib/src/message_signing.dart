@@ -21,6 +21,24 @@ String _componentIdentifierValue(SfItem item) {
   return bareItem.value as String;
 }
 
+/// Thrown when a body digest that is configured as required cannot be made. This error fails the request,
+/// while other message signing errors let the request continue without a signature.
+class RequiredBodyDigestException extends StateError {
+  /// Creates the exception.
+  ///
+  /// @param message is the reason the digest cannot be made
+  RequiredBodyDigestException(String message) : super(message);
+}
+
+/// Thrown when the signature algorithm is unknown or missing. This error fails the request, so that a
+/// configuration error does not silently stop message signing.
+class UnsupportedSignatureAlgorithmException extends StateError {
+  /// Creates the exception.
+  ///
+  /// @param message is the reason the algorithm cannot be used
+  UnsupportedSignatureAlgorithmException(String message) : super(message);
+}
+
 /// Holds configuration for message signature parameters, mirroring the Swift implementation.
 class SignatureParameters {
   /// Creates an empty set of signature parameters.
@@ -412,11 +430,17 @@ class ApproovSigningContext {
   }
 
   /// Ensures the `Content-Digest` header exists by hashing the request body.
+  ///
+  /// @param digest is the digest algorithm to use
+  /// @param required is true if the request must fail when no digest can be made
+  /// @return the Content-Digest header value, or null if there is no body to hash
+  /// @throws RequiredBodyDigestException if the digest is required and there is no body to hash
   String? ensureContentDigest(SignatureDigest digest,
       {required bool required}) {
     if (bodyBytes == null) {
       if (required) {
-        throw StateError('Body digest required but body is not available');
+        throw RequiredBodyDigestException(
+            'Message signing: required body digest not generated');
       }
       return null;
     }
