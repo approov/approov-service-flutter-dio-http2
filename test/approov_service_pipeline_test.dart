@@ -571,4 +571,30 @@ void main() {
     expect(prepared.shouldProcessApproov, isFalse);
     expect(platform.events, isEmpty);
   });
+
+  group('a failed setUserProperty', () {
+    setUp(() {
+      platform.userPropertyError =
+          PlatformException(code: 'Approov', message: 'property failed');
+    });
+
+    test('does not fail the first initialize', () async {
+      await ApproovService.initialize('config');
+      expect(ApproovService.isApproovProtectionEnabled(), isTrue);
+      final prepared = await ApproovService.prepareTransportRequest(
+          transportRequest('https://api.example.com/p'));
+      expect(prepared.shouldProcessApproov, isTrue);
+      expect(header(prepared, 'Approov-Token'), 'token');
+    });
+
+    test('does not fail an upgrade from bypass mode', () async {
+      await ApproovService.initialize('');
+      await ApproovService.initialize('config');
+      expect(ApproovService.isApproovProtectionEnabled(), isTrue);
+      final prepared = await ApproovService.prepareTransportRequest(
+          transportRequest('https://api.example.com/p'));
+      expect(prepared.shouldProcessApproov, isTrue);
+      expect(header(prepared, 'Approov-Token'), 'token');
+    });
+  });
 }

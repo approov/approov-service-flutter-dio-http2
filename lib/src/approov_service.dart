@@ -462,6 +462,16 @@ class ApproovService {
     return false;
   }
 
+  /// Sets the Approov user property to the name and version of this service layer. The property is diagnostic
+  /// only, so a failure is logged as an error and does not fail the initialization.
+  static Future<void> _setUserProperty() async {
+    try {
+      await _invokeFgMethod('setUserProperty', <String, dynamic>{"property": _userProperty});
+    } catch (err) {
+      Log.e("$TAG: initialize: Approov user property not set: $err");
+    }
+  }
+
   /// Initialize the Approov SDK. This must be called prior to any other methods on the ApproovService. This does not
   /// actually initialize the SDK at this point, but sets up the intialization which can then be awaited on by other
   /// methods which need it to be initialized.
@@ -574,11 +584,7 @@ class ApproovService {
               "comment": comment,
             };
             await _invokeBgMethod('initialize', arguments);
-
-            arguments = <String, dynamic>{
-              "property": _userProperty,
-            };
-            await _invokeFgMethod('setUserProperty', arguments);
+            await _setUserProperty();
 
             if (isRootIsolate) {
               _fgChannel.setMethodCallHandler((call) async {
@@ -608,11 +614,7 @@ class ApproovService {
             "comment": comment,
           };
           await _invokeBgMethod('initialize', arguments);
-
-          arguments = <String, dynamic>{
-            "property": _userProperty,
-          };
-          await _invokeFgMethod('setUserProperty', arguments);
+          await _setUserProperty();
 
           if (isRootIsolate) {
             _fgChannel.setMethodCallHandler((call) async {

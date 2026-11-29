@@ -554,8 +554,15 @@ static const NSTimeInterval FETCH_CERTIFICATES_TIMEOUT = 3;
                                        details:nil]);
         }
     } else if ([@"setUserProperty" isEqualToString:call.method]) {
-        [Approov setUserProperty:call.arguments[@"property"]];
-        result(nil);
+        @try {
+            [Approov setUserProperty:call.arguments[@"property"]];
+            result(nil);
+        }
+        @catch (NSException *exception) {
+            result([FlutterError errorWithCode:@"Approov.setUserProperty"
+                                       message:exception.reason
+                                       details:nil]);
+        }
     } else if ([@"fetchHostCertificates" isEqualToString:call.method]) {
         NSString *urlString = call.arguments[@"url"];
         NSURL *url = [NSURL URLWithString:urlString];
