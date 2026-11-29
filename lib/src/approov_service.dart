@@ -450,11 +450,11 @@ class ApproovService {
     if (futureInitialization != null) {
       try {
         await futureInitialization;
-        return _isApproovEnabled;
       } catch (_) {
-        // a failed initialization leaves the service not initialized
+        // a failed initialization leaves the state of any earlier successful one unchanged
       }
     }
+    if (_isInitialized) return _isApproovEnabled;
     if (!_notInitializedWarned) {
       _notInitializedWarned = true;
       Log.w("$TAG: not initialized, requests are sent without Approov protection");
@@ -478,12 +478,15 @@ class ApproovService {
         _futureInitialization = null;
       }
     }
-    _futureInitialization = _initializeAsync(config, comment);
+    final futureInitialization = _initializeAsync(config, comment);
+    _futureInitialization = futureInitialization;
     try {
-      await _futureInitialization;
+      await futureInitialization;
     } catch (err) {
-      // If this initialization failed, we clear the future so the next initialize call can retry.
-      _futureInitialization = null;
+      // a failed initialization keeps any earlier successful one, otherwise the next initialize call can retry
+      if (identical(_futureInitialization, futureInitialization)) {
+        _futureInitialization = _isInitialized ? Future<void>.value() : null;
+      }
       rethrow;
     }
   }
@@ -1273,7 +1276,7 @@ class ApproovService {
     try {
       await futureInitialization;
     } catch (_) {
-      return DateTime.now().millisecondsSinceEpoch;
+      // a failed initialization leaves the state of any earlier successful one unchanged
     }
     if (!_isApproovEnabled) return DateTime.now().millisecondsSinceEpoch;
 

@@ -23,6 +23,9 @@ void main() {
   // true if the certificate probe fails
   late bool probeFails;
 
+  // true if the SDK initialize fails
+  late bool initializeFails;
+
   // the URLs probed for their certificates
   late List<String> probes;
 
@@ -51,6 +54,7 @@ void main() {
   setUp(() {
     pins = {};
     probeFails = false;
+    initializeFails = false;
     probes = [];
     calls = [];
     final messenger =
@@ -62,6 +66,10 @@ void main() {
           : <String, dynamic>{};
       switch (call.method) {
         case 'initialize':
+          if (initializeFails) {
+            throw PlatformException(code: 'Approov', message: 'bad config');
+          }
+          return null;
         case 'setUserProperty':
           return null;
         case 'getPins':
@@ -119,6 +127,20 @@ void main() {
         Uri.parse('https://api.example.com/'));
     expect(config.pinningBypassed, isTrue);
     expect(calls, isEmpty);
+  });
+
+  test('a failed initialize after a successful one keeps pinning', () async {
+    await ApproovService.initialize('config');
+    initializeFails = true;
+    await expectLater(
+        ApproovService.initialize('other'), throwsA(isA<ApproovException>()));
+    pins = {
+      'api.example.com': ['AAAA']
+    };
+    final config = await ApproovService.preparePinningForUri(
+        Uri.parse('https://api.example.com/'));
+    expect(config.pinningBypassed, isFalse);
+    expect(config.securityContext, isNotNull);
   });
 
   test('cleartext is not probed and not blocked', () async {

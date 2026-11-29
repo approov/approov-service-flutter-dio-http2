@@ -30,6 +30,12 @@ class MockPlatform {
   // the last data hash set in the token
   String? dataHash;
 
+  // called on each SDK initialize, it may throw to fail the initialization
+  FutureOr<void> Function()? onInitialize;
+
+  // error thrown by setUserProperty, if any
+  Object? userPropertyError;
+
   // handlers for any other foreground method, keyed by method name
   final Map<String, FutureOr<Object?> Function(Map<String, dynamic> args)>
       fgHandlers = {};
@@ -46,6 +52,7 @@ class MockPlatform {
           : <String, dynamic>{};
       switch (call.method) {
         case 'setUserProperty':
+          if (userPropertyError != null) throw userPropertyError!;
           return null;
         case 'setDataHashInToken':
           events.add('hash:${args['data']}');
@@ -76,6 +83,7 @@ class MockPlatform {
           : <String, dynamic>{};
       switch (call.method) {
         case 'initialize':
+          await onInitialize?.call();
           return null;
         case 'getPins':
           events.add('getPins');
@@ -512,5 +520,55 @@ void main() {
       expect(header(results[0], 'Approov-Token'), 'bound-A');
       expect(header(results[1], 'Approov-Token'), 'bound-B');
     });
+  });
+
+  group('a failed initialize after a successful one', () {
+    setUp(() async {
+      await ApproovService.initialize('config');
+      platform.onInitialize = () => throw PlatformException(
+          code: 'Approov', message: 'different config');
+    });
+
+    test('keeps protection and pinning for later requests', () async {
+      await expectLater(
+          ApproovService.initialize('other'), throwsA(isA<ApproovException>()));
+      expect(ApproovService.isApproovServiceEnabled(), isTrue);
+      expect(ApproovService.isApproovProtectionEnabled(), isTrue);
+      final prepared = await ApproovService.prepareTransportRequest(
+          transportRequest('https://api.example.com/p'));
+      expect(prepared.shouldProcessApproov, isTrue);
+      expect(prepared.shouldApplyPinning, isTrue);
+      expect(header(prepared, 'Approov-Token'), 'token');
+    });
+
+    test('keeps protection for a request made while it runs', () async {
+      final sdkInitialize = Completer<void>();
+      platform.onInitialize = () => sdkInitialize.future;
+      final initialize = ApproovService.initialize('other');
+      await pumpEventQueue();
+      final request = ApproovService.prepareTransportRequest(
+          transportRequest('https://api.example.com/p'));
+      sdkInitialize.completeError(
+          PlatformException(code: 'Approov', message: 'different config'));
+      await expectLater(initialize, throwsA(isA<ApproovException>()));
+      final prepared = await request;
+      expect(prepared.shouldProcessApproov, isTrue);
+      expect(prepared.shouldApplyPinning, isTrue);
+      expect(header(prepared, 'Approov-Token'), 'token');
+    });
+  });
+
+  test('a failed upgrade from bypass mode stays in bypass mode', () async {
+    await ApproovService.initialize('');
+    platform.onInitialize =
+        () => throw PlatformException(code: 'Approov', message: 'bad config');
+    await expectLater(
+        ApproovService.initialize('config'), throwsA(isA<ApproovException>()));
+    expect(ApproovService.isApproovServiceEnabled(), isTrue);
+    expect(ApproovService.isApproovProtectionEnabled(), isFalse);
+    final prepared = await ApproovService.prepareTransportRequest(
+        transportRequest('https://api.example.com/p'));
+    expect(prepared.shouldProcessApproov, isFalse);
+    expect(platform.events, isEmpty);
   });
 }
