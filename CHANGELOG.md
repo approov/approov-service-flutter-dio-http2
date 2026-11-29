@@ -44,6 +44,7 @@ Entries marked **Breaking** need a source change. See [Upgrading from 3.5.x](REA
 - An install signature that is not canonical DER is left out of that request only.
 - Only a request with a valid Approov token is signed. A request that goes ahead with an empty token or the status in the token header is sent unsigned.
 - A certificate pin mismatch fails only that connection. Later requests on the same `Dio` work.
+- A request with pinning always uses a connection with pinning. A request whose mutator turns pinning off uses its own connection.
 - The HTTP/1 fallback uses one pinned client for each origin.
 - A relative redirect `Location` is resolved against the URI your app wrote.
 - A redirect to another origin removes the `authorization`, `www-authenticate`, `cookie`, `cookie2`, `proxy-authorization` and `proxy-authenticate` headers, as Dio's `Http2Adapter` does.

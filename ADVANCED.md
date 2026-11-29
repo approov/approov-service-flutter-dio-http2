@@ -242,7 +242,7 @@ Pinning still applies to an excluded request to one of your API domains.
 The adapter pins each `https` connection to your API domains, with the pins from your Approov configuration. The adapter does not probe a host that has no pins.
 
 * The adapter checks the pins when it makes an HTTP/2 connection, not for each request.
-* The `handlePinningShouldProcessRequest` decision of the mutator applies to the connection.
+* A request with pinning and a request without pinning use separate connections, also to the same host. A request with pinning never uses a connection that was made without pinning. If the adapter has no pins ready for a new connection, the connection fails and the next request prepares the pins again.
 * The adapter reads the trust anchors from a separate native certificate probe connection.
 * A pin mismatch fails only that connection. Later requests on the same `Dio` to that host and to other hosts work.
 * After a pin update, the adapter uses the new pins for new connections. A connection that is open stays in use until it closes.
