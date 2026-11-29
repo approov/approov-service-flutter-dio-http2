@@ -36,6 +36,16 @@ flutter pub get
 
 The package supports Android 6.0 (API level 23) and later. Set `minSdk` to 23 or more in `android/app/build.gradle`. The package adds the `INTERNET` and `ACCESS_NETWORK_STATE` permissions to your app manifest.
 
+The Approov SDK sets `android:label` on its `<application>` element. If your app sets `android:label` to a text value, the build fails with `Manifest merger failed` on `application@label`. To prevent this, edit `android/app/src/main/AndroidManifest.xml`. Add `xmlns:tools="http://schemas.android.com/tools"` to the `<manifest>` element and `tools:replace="android:label"` to the `<application>` element:
+
+```xml
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:tools="http://schemas.android.com/tools">
+    <application
+        android:label="your_app"
+        tools:replace="android:label">
+```
+
 ### iOS
 
 The package supports iOS 12.0 and later.
