@@ -7,7 +7,7 @@ import 'package:flutter_test/flutter_test.dart';
 void main() {
   tearDown(() {
     ApproovService.setServiceMutator(null);
-    ApproovService.setLoggingLevel(ApproovLogLevel.WARNING);
+    ApproovService.setLoggingLevel(ApproovLogLevel.INFO);
     ApproovService.setUseApproovStatusIfNoToken(false);
   });
 
@@ -221,7 +221,7 @@ void main() {
   });
 
   test('setLoggingLevel updates active level', () {
-    expect(ApproovService.getLoggingLevel(), ApproovLogLevel.WARNING);
+    expect(ApproovService.getLoggingLevel(), ApproovLogLevel.INFO);
 
     ApproovService.setLoggingLevel(ApproovLogLevel.DEBUG);
     expect(ApproovService.getLoggingLevel(), ApproovLogLevel.DEBUG);

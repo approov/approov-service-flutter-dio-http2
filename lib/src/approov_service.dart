@@ -71,7 +71,7 @@ enum ApproovLogLevel {
   TRACE
 }
 
-ApproovLogLevel _approovLoggingLevel = ApproovLogLevel.WARNING;
+ApproovLogLevel _approovLoggingLevel = ApproovLogLevel.INFO;
 
 class _ApproovLogFilter extends LogFilter {
   @override
@@ -656,7 +656,7 @@ class ApproovService {
 
   /// Sets service-layer logging level.
   ///
-  /// This controls all logging emitted by this package. The default is [ApproovLogLevel.WARNING]. Set
+  /// This controls all logging emitted by this package. The default is [ApproovLogLevel.INFO]. Set
   /// [ApproovLogLevel.DEBUG] when collecting diagnostics, which also logs the loggable token of each request.
   /// Note that the logging of the Approov SDK itself is not affected.
   ///
@@ -2622,7 +2622,7 @@ class ApproovService {
     _notInitializedWarned = false;
     _lastARC = "";
     _hostCertificates = Map<String, List<Uint8List>?>();
-    _approovLoggingLevel = ApproovLogLevel.WARNING;
+    _approovLoggingLevel = ApproovLogLevel.INFO;
   }
 }
 

@@ -16,7 +16,7 @@ Entries marked **Breaking** need a source change. See [Upgrading from 3.5.x](REA
 - `ApproovService.getServerAdjustedCurrentTimeMS()`, the current time corrected to the clock of the Approov servers. Signatures take `created` and `expires` from it. It throws `ApproovException` before `initialize` and in bypass mode, as `fetchToken` does.
 - `ApproovService.setInstallAttributes(String)`.
 - The names that all Approov packages use: `setTokenHeader`, `getTokenHeader`, `getTokenPrefix`, `setTraceIDHeader`, `getTraceIDHeader`, `isApproovServiceEnabled` and `isApproovProtectionEnabled`.
-- `ApproovLogLevel.INFO` and `ApproovLogLevel.DEBUG`. The default stays `WARNING`. The loggable token is logged at `DEBUG` only.
+- `ApproovLogLevel.INFO` and `ApproovLogLevel.DEBUG`. The loggable token is logged at `DEBUG` only.
 - `ApproovService.serviceLayerVersion`. The package sends `approov-service-flutter-dio-http2/3.7.0` to the SDK as a user property.
 - Swift Package Manager support for iOS.
 
@@ -32,6 +32,7 @@ Entries marked **Breaking** need a source change. See [Upgrading from 3.5.x](REA
 - `setUseApproovStatusIfNoToken(true)` puts the status in the token header for each failure that goes ahead.
 - A request that is not `https`, such as one with status `BAD_URL`, goes out unchanged when it goes ahead. It has no token header, trace header, secure string or signature.
 - A request that is not `https` or has status `BAD_URL` logs one warning for each substitution header and query parameter that has a placeholder. The warning gives the name and the reason, but not the value. A request with no placeholder logs no warning.
+- The default logging level is now `INFO` (was `WARNING`).
 - Secure strings are substituted only over `https`, with token fetch status `SUCCESS` or `UNPROTECTED_URL`.
 - Query parameters are substituted only for your API domains and never on a redirect. Only the value of the parameter changes.
 - Substitution header names match without regard to case. Using one header for both token binding and substitution throws `ArgumentError`.

@@ -220,7 +220,7 @@ void main() {
     expect(ApproovService.getUseApproovStatusIfNoToken(), isFalse);
     expect(ApproovService.getServiceMutator(),
         same(ApproovServiceMutator.DEFAULT));
-    expect(ApproovService.getLoggingLevel(), ApproovLogLevel.WARNING);
+    expect(ApproovService.getLoggingLevel(), ApproovLogLevel.INFO);
     expect(ApproovService.messageSigningForTesting(), isNull);
     expect(ApproovService.currentConfigEpoch, 0);
     // a binding header that was reset no longer blocks the same substitution header
