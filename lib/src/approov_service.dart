@@ -1955,7 +1955,9 @@ class ApproovService {
     }
     if ((status == ApproovTokenFetchStatus.BAD_URL) || (requestUri.scheme != "https")) {
       // a request that is not https goes out as the app wrote it, with no Approov header, secure string or signature
-      Log.w("$TAG: Approov token fetch for $host: ${status.name}, request not https, proceeding untouched");
+      Log.d("$TAG: Approov token fetch for $host: ${_describeStatus(fetchResult)}, proceeding untouched");
+      final reason = (requestUri.scheme != "https") ? "request is not https" : "token fetch status ${status.name}";
+      _logPlaceholdersLeft(request, reason, appQuery: replaceUri != null);
       return;
     }
     if (failure && !proceedWithHeaders) {
@@ -2040,6 +2042,41 @@ class ApproovService {
         await _signRequest(request, pendingBodyBytes, requestMutations, signing);
       } else {
         Log.d("$TAG: Message signing: token fetch for $host: ${status.name} with no token, not signed");
+      }
+    }
+  }
+
+  /// Describes the status of a fetch result for a log line, with the ARC and the rejection reasons when the SDK gives
+  /// them.
+  ///
+  /// @param fetchResult is the fetch result
+  /// @return the description
+  static String _describeStatus(ApproovTokenFetchResult fetchResult) {
+    var description = fetchResult.tokenFetchStatus.name;
+    if (fetchResult.arc.isNotEmpty) description += ", ARC ${fetchResult.arc}";
+    if (fetchResult.rejectionReasons.isNotEmpty) description += ", rejection reasons ${fetchResult.rejectionReasons}";
+    return description;
+  }
+
+  /// Logs a warning by name for each substitution header and query parameter of a request that still holds a
+  /// placeholder, because the request cannot receive secure strings. A value is never logged.
+  ///
+  /// @param request is the request as the app wrote it
+  /// @param reason is why the request cannot receive secure strings
+  /// @param appQuery is true if the query of the request URL is the app's own, false if it is a redirect target the
+  /// server sent, whose query parameters are not placeholders
+  static void _logPlaceholdersLeft(HttpClientRequest request, String reason, {required bool appQuery}) {
+    for (final entry in Map<String, String>.from(_substitutionHeaders).entries) {
+      final value = request.headers.value(entry.key);
+      if ((value != null) && value.startsWith(entry.value) && (value.length > entry.value.length)) {
+        Log.w("$TAG: Secure string not substituted in header ${entry.key}: $reason, placeholder left");
+      }
+    }
+    if (!appQuery || !request.uri.hasQuery) return;
+    final query = "?${request.uri.query}";
+    for (final entry in Map<String, RegExp>.from(_substitutionQueryParams).entries) {
+      if (entry.value.hasMatch(query)) {
+        Log.w("$TAG: Secure string not substituted in query parameter ${entry.key}: $reason, placeholder left");
       }
     }
   }

@@ -3,6 +3,7 @@ import 'dart:async';
 import 'package:approov_service_flutter_dio_http2/approov_service_flutter_dio_http2.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:logger/logger.dart';
 
 // MockPlatform plays the native Approov plugin for the request pipeline tests.
 class MockPlatform {
@@ -349,6 +350,76 @@ void main() {
               transportRequest('http://api.example.com/p')),
           throwsA(isA<ApproovException>().having((e) => e.cause, 'cause',
               'Approov token fetch for http://api.example.com/p: BAD_URL')));
+    });
+
+    test('a request that is not https or BAD_URL logs each placeholder by name',
+        () async {
+      final logs = <LogEvent>[];
+      void listener(LogEvent event) => logs.add(event);
+      Logger.addLogListener(listener);
+      addTearDown(() => Logger.removeLogListener(listener));
+      List<String> lines(Level level) => logs
+          .where((e) => e.level == level)
+          .map((e) => '${e.message}')
+          .toList();
+      ApproovService.setServiceMutator(ApproovServiceMutator.ALWAYS_PROCEED);
+      ApproovService.addSubstitutionQueryParam('api_key');
+      ApproovService.addSubstitutionHeader('api-key', null);
+      platform.tokenFor = (url) => {
+            'TokenFetchStatus': 'BAD_URL',
+            'Token': '',
+            'ARC': 'ARC1',
+            'RejectionReasons': 'reason1',
+          };
+      platform.secureStrings = {
+        'hkey': {'TokenFetchStatus': 'SUCCESS', 'SecureString': 'secret1'},
+        'qkey': {'TokenFetchStatus': 'SUCCESS', 'SecureString': 'secret2'},
+      };
+      final appHeaders = {
+        'api-key': ['hkey'],
+        'x-app': ['v'],
+      };
+
+      // a request with no placeholder logs no warning, and one debug line with the status, ARC and reasons
+      await ApproovService.prepareTransportRequest(
+          transportRequest('http://api.example.com/p'));
+      expect(lines(Level.warning), isEmpty);
+      expect(
+          lines(Level.debug).where((l) => l.contains(
+              'Approov token fetch for api.example.com: BAD_URL, ARC ARC1, rejection reasons reason1')),
+          hasLength(1));
+
+      // a request that is not https logs one warning per field, by name
+      logs.clear();
+      const httpUrl = 'http://api.example.com/p?api_key=qkey';
+      final httpPrepared = await ApproovService.prepareTransportRequest(
+          transportRequest(httpUrl, headers: appHeaders));
+      expect(httpPrepared.uri.toString(), httpUrl);
+      expect(httpPrepared.headers, appHeaders);
+      expect(lines(Level.warning), [
+        'ApproovService: Secure string not substituted in header api-key: request is not https, placeholder left',
+        'ApproovService: Secure string not substituted in query parameter api_key: request is not https, placeholder left',
+      ]);
+
+      // an https request with the BAD_URL status names that status as the reason
+      logs.clear();
+      const httpsUrl = 'https://api.example.com/p?api_key=qkey';
+      final httpsPrepared = await ApproovService.prepareTransportRequest(
+          transportRequest(httpsUrl, headers: appHeaders));
+      expect(httpsPrepared.uri.toString(), httpsUrl);
+      expect(httpsPrepared.headers, appHeaders);
+      expect(lines(Level.warning), [
+        'ApproovService: Secure string not substituted in header api-key: token fetch status BAD_URL, placeholder left',
+        'ApproovService: Secure string not substituted in query parameter api_key: token fetch status BAD_URL, placeholder left',
+      ]);
+
+      // no line holds a placeholder or a secure string
+      for (final event in logs) {
+        for (final value in ['hkey', 'qkey', 'secret1', 'secret2']) {
+          expect('${event.message}', isNot(contains(value)));
+        }
+      }
+      expect(platform.events, isNot(contains('secure:hkey')));
     });
 
     test('the processed hook is not called for an untouched request',
