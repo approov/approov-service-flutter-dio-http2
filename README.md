@@ -1,20 +1,29 @@
 # Approov Service for Flutter Dio HTTP/2
 
-Approov support for Flutter apps that use the [`Dio`](https://pub.dev/packages/dio) client with HTTP/2 transport via [`dio_http2_adapter`](https://pub.dev/packages/dio_http2_adapter).
+This package adds [Approov](https://www.approov.io) to a Flutter app that uses [`Dio`](https://pub.dev/packages/dio) over HTTP/2 with [`dio_http2_adapter`](https://pub.dev/packages/dio_http2_adapter). You install the Approov adapter on your `Dio` instance. After you initialize the package, the adapter adds an Approov token to each request to your API domains. The token, a signed JWT, provides proof of attestation. Your backend checks it to decide whether to accept or reject the request.
 
-In order to use this package, you will need a trial or paid [Approov](https://www.approov.io) account.
+The adapter also pins the TLS connection to each of your API domains. See [connection validation](ADVANCED.md#connection-validation).
 
-## ADDING APPROOV SERVICE DEPENDENCY
+## BEFORE YOU START
 
-To add the Approov service integration to your Flutter project, add `approov_service_flutter_dio_http2` to your `pubspec.yaml` dependencies:
+You need:
+
+* an Approov account, trial or paid, and its account ID
+* your API domains [added to Approov](https://docs.approov.io/getting-started/add-api-domains/). The package adds a token only to requests to these domains.
+
+Optional features are in [ADVANCED.md](ADVANCED.md). Every method is in [REFERENCE.md](REFERENCE.md).
+
+## ADDING THE DEPENDENCY
+
+Add the package to your `pubspec.yaml`:
 
 ```yaml
 dependencies:
-  flutter:
-    sdk: flutter
   dio: ^5.9.0
   approov_service_flutter_dio_http2:
-    path: /path/to/approov-service-flutter-dio-http2  # Or use a git/pub reference
+    git:
+      url: https://github.com/approov/approov-service-flutter-dio-http2.git
+      ref: 3.7.0
 ```
 
 Then run:
@@ -23,106 +32,103 @@ Then run:
 flutter pub get
 ```
 
-## PLATFORM CONFIGURATION
-
 ### Android
 
-The following app permissions need to be declared in your `AndroidManifest.xml` (usually under `android/app/src/main/AndroidManifest.xml`) to allow Approov to function:
+The package supports Android 6.0 (API level 23) and later. Set `minSdk` to 23 or more in `android/app/build.gradle`. The package adds the `INTERNET` and `ACCESS_NETWORK_STATE` permissions to your app manifest.
+
+The Approov SDK sets `android:label` on its `<application>` element. If your app sets `android:label` to a text value, the build fails with `Manifest merger failed` on `application@label`. To prevent this, edit `android/app/src/main/AndroidManifest.xml`. Add `xmlns:tools="http://schemas.android.com/tools"` to the `<manifest>` element and `tools:replace="android:label"` to the `<application>` element:
 
 ```xml
-<uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
-<uses-permission android:name="android.permission.INTERNET" />
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:tools="http://schemas.android.com/tools">
+    <application
+        android:label="your_app"
+        tools:replace="android:label">
 ```
-
-Note that the minimum Android SDK version you can use with this package is 23 (Android 6.0). If targeting Android 11 (API level 30) or above, please read the [Android targeting instructions](https://approov.io/docs/latest/approov-usage-documentation/#targeting-android-11-and-above).
 
 ### iOS
 
-No additional permissions are required on iOS. Ensure your deployment target is iOS 12.0 or above.
+The package supports iOS 12.0 and later.
 
-## INITIALIZING APPROOV SERVICE
+With Swift Package Manager, you need to do nothing more.
 
-In order to use the `ApproovService` you must initialize it before sending any network requests, typically in your app's `main()` entrypoint:
+With CocoaPods, add the Approov SDK pod from GitHub to the `Runner` target in `ios/Podfile`, and run `pod install`:
+
+```ruby
+target 'Runner' do
+  use_frameworks!
+  pod 'approov-ios-sdk', :git => 'https://github.com/approov/approov-ios-sdk.git', :tag => '3.7.0'
+
+  flutter_install_all_ios_pods File.dirname(File.realpath(__FILE__))
+end
+```
+
+## INITIALIZING
+
+Initialize `ApproovService` once, when your app starts, with your Approov account ID. Your account ID is in your onboarding email. The Approov CLI also shows it with `approov sdk -getConfigString`.
 
 ```dart
 import 'package:approov_service_flutter_dio_http2/approov_service_flutter_dio_http2.dart';
+import 'package:flutter/material.dart';
 
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
-  
-  // Initialize Approov service with your config string
   try {
-    await ApproovService.initialize("<enter-your-config-string-here>");
-  } catch (e) {
-    print("Approov initialization failed: $e");
+    await ApproovService.initialize("<your-approov-account-id>");
+  } on ApproovException catch (e) {
+    // the account ID was not accepted, so start without Approov protection (bypass mode)
+    debugPrint("Approov initialize failed: $e");
+    await ApproovService.initialize("");
   }
-
   runApp(const MyApp());
 }
 ```
 
-The `<enter-your-config-string-here>` configuration string configures your Approov account access. This is provided in your Approov onboarding email.
+A request sent before `initialize` goes out without Approov protection. See [bypass initialization](ADVANCED.md#bypass-initialization).
 
-## USING APPROOV SERVICE
+## MAKING REQUESTS
 
-You can easily enable Approov protection for a `Dio` instance using the `ApproovDioHttp2.install()` convenience helper:
+Install the Approov adapter on each `Dio` instance that sends requests to your API domains:
 
 ```dart
 import 'package:approov_service_flutter_dio_http2/approov_service_flutter_dio_http2.dart';
 import 'package:dio/dio.dart';
 
 final dio = Dio();
+ApproovDioHttp2.install(dio);
 
-// Install the Approov HTTP/2 adapter on the Dio client
-ApproovDioHttp2.install(
-  dio,
-  fallbackPolicy: ApproovHttp2FallbackPolicy.protectedHttp1,
-);
-
-// Any requests sent via this dio instance are now protected by Approov
-final response = await dio.get("https://api.example.com/v1/data");
-print("Status: ${response.statusCode}");
+final response = await dio.get("https://api.example.com/v1/items");
 ```
 
-This updates `dio.httpClientAdapter` with an `ApproovDioHttp2Adapter` instance. The adapter handles certificate pinning validation, token injection, message signing, and secret substitutions automatically at the transport boundary before sending HTTP/2 frames.
+`ApproovDioHttp2.install` sets `dio.httpClientAdapter` to an `ApproovDioHttp2Adapter`. The adapter adds the token, substitutes secure strings, signs requests and pins connections before it sends each request. For the adapter options, see [redirects and the HTTP/1 fallback](ADVANCED.md#redirects-and-the-http1-fallback) and [message signing](ADVANCED.md#message-signing). Your backend can check the install signature only if the Approov token carries the install public key. Turn that on for your account with `approov policy -setInstallPubKey on`. See [installation message signing](https://docs.approov.io/operations/message-signing/installation/).
 
-## CUSTOM OPTIONS & ADAPTER CONFIGURATION
-
-You can customize the adapter behavior by passing explicit parameters to `ApproovDioHttp2.install()` or the `ApproovDioHttp2Adapter` constructor:
-
-```dart
-ApproovDioHttp2.install(
-  dio,
-  fallbackPolicy: ApproovHttp2FallbackPolicy.protectedHttp1,
-  redirectPolicy: ApproovRedirectPolicy.manual,
-  bodySigningPolicy: ApproovBodySigningPolicy.bufferUpToLimit,
-  maxBodyBytesForSigning: 1024 * 1024,
-  idleTimeout: Duration(seconds: 15),
-  handshakeTimeout: Duration(seconds: 15),
-);
-```
-
-- **`fallbackPolicy`**: Determines the behavior if ALPN fails to negotiate HTTP/2. `protectedHttp1` (default) falls back to a pinned HTTP/1.1 path. `failIfHttp2Unavailable` aborts the request.
-- **`redirectPolicy`**: `manual` (default) handles redirects at the adapter level so that Approov processing and pin validation are re-applied to each redirect target domain.
-- **`bodySigningPolicy`**: Determines how streaming request bodies are handled for message signing. Options are `bufferUpToLimit` (default), `skipDigestForStreamingBodies`, and `failIfBodyDigestRequiredAndStreaming`.
-- **`maxBodyBytesForSigning`**: Maximum bytes buffered for digest computation when signing request bodies.
+When the package fails a request, Dio gives your app a `DioException` whose `error` is the `ApproovException`.
 
 ## CHECKING IT WORKS
 
-Initially, you won't have protected API domains set up in your Approov account, so the adapter will not modify requests. However, it will contact the Approov cloud service to verify the app's integrity. You should see logging from Approov saying `UNKNOWN_URL`.
-
-You can verify that your app is successfully communicating with the Approov service by accessing the Live Metrics Graphs link provided in your onboarding email. Within a minute of running the app, attestation requests should register on the charts.
+Set `ApproovService.setLoggingLevel(ApproovLogLevel.DEBUG)` in a debug build. The log then shows the result of each token fetch. Before you add API domains, the result is `UNKNOWN_URL`. Your [metrics](https://docs.approov.io/operations/metrics-graphs/grafana-overview/) show the attestations of your app within a minute.
 
 ## NEXT STEPS
 
-To secure your API endpoints and protect app secrets, refer to these guides:
+1. [Register your app's signing certificate](https://docs.approov.io/getting-started/add-app-signing-certificates/), so that your release builds pass attestation.
+2. [Check tokens on your backend](https://docs.approov.io/getting-started/integrate-backend/), and signatures if you installed message signing. This is the step that protects your API.
+3. [Go live](https://docs.approov.io/getting-started/go-live/). Monitor first, then let your backend reject requests without a valid token.
 
-* **API Protection**: Ensure your backend API parses and validates the issued Approov JWT token. An [Approov Token](https://approov.io/docs/latest/approov-usage-documentation/#approov-tokens) is a short-lived, cryptographically signed JWT.
-* **Secrets Protection**: Protect API keys and other app secrets so they no longer need to be hardcoded in your source code. These secrets are only made available to genuine, attested app instances at runtime.
+## UPGRADING FROM 3.5.x
 
----
+Read the [changelog](CHANGELOG.md) for the full list of changes. Test your app and backend together.
 
-*   See [REFERENCE.md](REFERENCE.md) for the detailed API reference.
-*   See [USAGE.md](USAGE.md) for usage patterns and examples (Token Binding, message signing, exclusions, substitutions, etc.).
-*   See [MIGRATION.md](MIGRATION.md) for migration paths from standard Dart `HttpClient` wrappers.
-*   See [CHANGELOG.md](CHANGELOG.md) for version changes.
+### Code changes
+
+* `setProceedOnNetworkFail` is removed. To go ahead on network failures, install `ApproovServiceMutator.ALWAYS_PROCEED` or call `setUseApproovStatusIfNoToken(true)`.
+* `prefetch()` is removed. The SDK does the prefetch itself.
+* `setApproovInterceptorExtensions` and `getApproovInterceptorExtensions` are removed. Use `setServiceMutator` and `getServiceMutator`.
+* `fetchToken` throws on `NO_APPROOV_SERVICE`. It returns a token only on `SUCCESS`.
+* An exception that is not an `ApproovException`, thrown by your mutator hook, reaches your app as an `ApproovException` that names the hook.
+* A switch over `ApproovLogLevel` must handle the new values `INFO` and `DEBUG`.
+
+### Behaviour changes
+
+* An API added with `-noApproovToken` (`UNPROTECTED_URL`) has no token header. Its secure strings are still substituted.
+* A failed secure string fetch no longer fails the request. The status name replaces the key, such as `X-Api-Key: REJECTED`. A backend that checks the value must expect it.
+* With CocoaPods, add the `approov-ios-sdk` line to your `Podfile`. See [iOS](#ios).

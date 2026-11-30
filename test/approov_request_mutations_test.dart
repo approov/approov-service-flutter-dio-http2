@@ -61,14 +61,28 @@ void main() {
         'TraceID': 'trace',
       },
       requestURL: 'https://api.example.com',
-      proceedOnNetworkFail: true,
     );
 
     final copied = parsed.copyWith(useApproovStatusIfNoToken: true);
     expect(parsed.tokenFetchStatus, ApproovTokenFetchStatus.SUCCESS);
     expect(parsed.requestURL, 'https://api.example.com');
-    expect(parsed.proceedOnNetworkFail, isTrue);
+    expect(parsed.traceID, 'trace');
+    expect(parsed.hasTraceID, isTrue);
     expect(copied.useApproovStatusIfNoToken, isTrue);
+    expect(copied.hasTraceID, isTrue);
+  });
+
+  test('token fetch result tells an absent trace ID from an empty one', () {
+    final absent = ApproovTokenFetchResult.fromTokenFetchResultMap(
+        <String, dynamic>{'TokenFetchStatus': 'NO_APPROOV_SERVICE'});
+    expect(absent.traceID, '');
+    expect(absent.hasTraceID, isFalse);
+    expect(absent.copyWith().hasTraceID, isFalse);
+
+    final empty = ApproovTokenFetchResult.fromTokenFetchResultMap(
+        <String, dynamic>{'TokenFetchStatus': 'SUCCESS', 'TraceID': ''});
+    expect(empty.traceID, '');
+    expect(empty.hasTraceID, isTrue);
   });
 
   test('token fetch result parses native not initialized status', () {

@@ -4,6 +4,55 @@ import 'dart:typed_data';
 
 import 'package:enum_to_string/enum_to_string.dart';
 
+// the zone key holding the exceptions raised by the standard decisions during a mutator hook call
+final Object _standardDecisionsKey = Object();
+
+/// Gets the form of a URL that may be logged or put in an exception message: scheme, host, any non-default port
+/// and path, without the user info, query or fragment, which may carry personal data or a secure string. This is
+/// internal to the package.
+///
+/// @param url is the URL string
+/// @return the URL without user info, query or fragment, or "(URL not shown)" if it is not an http or https URL
+String loggableURL(String? url) {
+  final parsed = (url == null) ? null : Uri.tryParse(url);
+  if ((parsed == null) || ((parsed.scheme != "http") && (parsed.scheme != "https")) || !parsed.hasAuthority) {
+    return "(URL not shown)";
+  }
+  return Uri(
+    scheme: parsed.scheme,
+    host: parsed.host,
+    port: parsed.hasPort ? parsed.port : null,
+    path: parsed.path,
+  ).toString();
+}
+
+/// Marks an exception as raised by a standard decision of [ApproovServiceMutator], so that the service layer can
+/// tell it apart from an exception raised by the app's own mutator code. This is internal to the package.
+///
+/// @param e is the exception the decision raises
+/// @return the exception, to be thrown
+E markStandardDecision<E extends ApproovException>(E e) {
+  final made = Zone.current[_standardDecisionsKey];
+  if (made is Set<Object>) made.add(e);
+  return e;
+}
+
+/// Calls a mutator hook and reports whether an [ApproovException] it throws came from a standard decision. This is
+/// internal to the package.
+///
+/// @param call is the call into the mutator
+/// @param isStandard is called with true if the hook threw an exception raised by a standard decision
+/// @return the result of the hook
+Future<T> runMutatorHook<T>(FutureOr<T> Function() call, void Function(bool) isStandard) async {
+  final made = Set<Object>.identity();
+  try {
+    return await runZoned(() => Future<T>.sync(call), zoneValues: {_standardDecisionsKey: made});
+  } catch (e) {
+    isStandard(made.contains(e));
+    rethrow;
+  }
+}
+
 /// Potential status values returned by an Approov fetch operation.
 ///
 /// These values are shared across token fetch, secure string fetch and custom
@@ -31,8 +80,7 @@ enum ApproovTokenFetchStatus {
 /// Result payload returned from an Approov fetch operation.
 ///
 /// This object carries both platform-provided result data and request-scoped
-/// callback context (for example the request URL and
-/// `proceedOnNetworkFail` snapshot).
+/// callback context (for example the request URL).
 class ApproovTokenFetchResult {
   /// Creates a token fetch result value.
   ///
@@ -45,9 +93,9 @@ class ApproovTokenFetchResult {
   /// @param isForceApplyPins is true if pins must be refreshed before traffic
   /// @param measurementConfig is measurement configuration bytes from SDK
   /// @param loggableToken is a token-safe logging value
-  /// @param traceID is the trace identifier associated with the fetch
+  /// @param traceID is the trace identifier associated with the fetch, or null if the SDK provided none
   /// @param requestURL is the request URL associated with the fetch, if known
-  /// @param proceedOnNetworkFail is the active proceed-on-network-fail setting
+  /// @param proceedOnNetworkFail is not used and is always false
   /// @param useApproovStatusIfNoToken indicates status fallback token semantics
   ApproovTokenFetchResult({
     required this.tokenFetchStatus,
@@ -59,23 +107,24 @@ class ApproovTokenFetchResult {
     required this.isForceApplyPins,
     required this.measurementConfig,
     required this.loggableToken,
-    required this.traceID,
+    required String? traceID,
     required this.requestURL,
-    required this.proceedOnNetworkFail,
+    @Deprecated('Not used: setProceedOnNetworkFail is removed') this.proceedOnNetworkFail = false,
     required this.useApproovStatusIfNoToken,
-  });
+  })  : traceID = traceID ?? "",
+        hasTraceID = traceID != null;
 
   /// Convenience constructor that parses a platform channel result map.
   ///
   /// @param tokenFetchResultMap is the raw map returned by the platform plugin
   /// @param requestURL is an optional request URL associated with the fetch
-  /// @param proceedOnNetworkFail is the callback-time network failure policy
+  /// @param proceedOnNetworkFail is not used
   /// @param useApproovStatusIfNoToken indicates status fallback token semantics
   /// @return a normalized [ApproovTokenFetchResult] instance
   factory ApproovTokenFetchResult.fromTokenFetchResultMap(
     Map tokenFetchResultMap, {
     String? requestURL,
-    bool proceedOnNetworkFail = false,
+    @Deprecated('Not used: setProceedOnNetworkFail is removed') bool proceedOnNetworkFail = false,
     bool useApproovStatusIfNoToken = false,
   }) {
     final parsedStatus = EnumToString.fromString(
@@ -93,9 +142,8 @@ class ApproovTokenFetchResult {
       measurementConfig:
           tokenFetchResultMap["MeasurementConfig"] ?? Uint8List(0),
       loggableToken: tokenFetchResultMap["LoggableToken"] ?? "",
-      traceID: tokenFetchResultMap["TraceID"] ?? "",
+      traceID: tokenFetchResultMap["TraceID"],
       requestURL: requestURL,
-      proceedOnNetworkFail: proceedOnNetworkFail,
       useApproovStatusIfNoToken: useApproovStatusIfNoToken,
     );
   }
@@ -127,13 +175,17 @@ class ApproovTokenFetchResult {
   /// Logging-safe representation of the token fetch output.
   final String loggableToken;
 
-  /// Trace identifier for the fetch operation.
+  /// Trace identifier for the fetch operation, or an empty string if the SDK provided none.
   final String traceID;
+
+  /// True if the SDK provided a trace identifier, even an empty one.
+  final bool hasTraceID;
 
   /// Optional URL associated with the fetch operation.
   final String? requestURL;
 
-  /// Snapshot of `setProceedOnNetworkFail` at the callback point.
+  /// Not used and always false, since `setProceedOnNetworkFail` is removed.
+  @Deprecated('Not used: setProceedOnNetworkFail is removed')
   final bool proceedOnNetworkFail;
 
   /// Snapshot of whether the status should be used as token value when empty.
@@ -142,12 +194,12 @@ class ApproovTokenFetchResult {
   /// Returns a copy of this result with optional callback-context overrides.
   ///
   /// @param requestURL overrides the request URL for callback consumers
-  /// @param proceedOnNetworkFail overrides network failure continuation policy
+  /// @param proceedOnNetworkFail is not used
   /// @param useApproovStatusIfNoToken overrides status fallback token behavior
   /// @return a copied [ApproovTokenFetchResult] with requested overrides
   ApproovTokenFetchResult copyWith({
     String? requestURL,
-    bool? proceedOnNetworkFail,
+    @Deprecated('Not used: setProceedOnNetworkFail is removed') bool? proceedOnNetworkFail,
     bool? useApproovStatusIfNoToken,
   }) {
     return ApproovTokenFetchResult(
@@ -160,9 +212,8 @@ class ApproovTokenFetchResult {
       isForceApplyPins: isForceApplyPins,
       measurementConfig: measurementConfig,
       loggableToken: loggableToken,
-      traceID: traceID,
+      traceID: hasTraceID ? traceID : null,
       requestURL: requestURL ?? this.requestURL,
-      proceedOnNetworkFail: proceedOnNetworkFail ?? this.proceedOnNetworkFail,
       useApproovStatusIfNoToken:
           useApproovStatusIfNoToken ?? this.useApproovStatusIfNoToken,
     );
@@ -306,10 +357,41 @@ class ApproovRequestMutations {
 
 /// Allows customization of Approov lifecycle and request processing behavior.
 ///
-/// The default implementations preserve the existing Flutter behavior.
+/// Extend this class and override the hooks to change a decision, then install it with
+/// `ApproovService.setServiceMutator`. An app that wants a request aborted throws an [ApproovException] from the
+/// relevant hook, which reaches the app unchanged. Any other exception a hook throws becomes an
+/// [ApproovException] naming the hook.
 class ApproovServiceMutator {
-  /// Default mutator instance that mirrors historic Flutter behavior.
-  static final ApproovServiceMutator DEFAULT = ApproovServiceMutator();
+  /// Decisions that abort a request on a token fetch failure, which are also the defaults of this class. A request
+  /// proceeds on `SUCCESS` and `NO_APPROOV_SERVICE`, `UNKNOWN_URL` and `UNPROTECTED_URL` get no Approov header, and
+  /// every other token fetch status throws an [ApproovException]. A secure string is substituted on `SUCCESS`,
+  /// while any other secure string status is written in place of the placeholder and the request proceeds.
+  static final ApproovServiceMutator CLOSE_FAILURE = _CloseFailureMutator();
+
+  /// Decisions that never abort a request. Every token fetch status except `UNKNOWN_URL` and `UNPROTECTED_URL`
+  /// proceeds with the token header (holding the token on `SUCCESS`, otherwise an empty token or the status) and
+  /// any trace header, but a request that is not https, such as one with `BAD_URL`, proceeds untouched. A secure
+  /// string is only substituted on `SUCCESS`, any other status being written in place of the placeholder.
+  static final ApproovServiceMutator ALWAYS_PROCEED = _AlwaysProceedMutator();
+
+  /// The decisions in force until the app installs its own mutator, which are reinstated by
+  /// `ApproovService.setServiceMutator(null)`. This is the same object as [CLOSE_FAILURE].
+  static final ApproovServiceMutator DEFAULT = CLOSE_FAILURE;
+
+  /// Determines if a status is a network failure: `NO_NETWORK`, `POOR_NETWORK` or `MITM_DETECTED`.
+  ///
+  /// @param status is the status to classify
+  /// @return true if the status is a network failure, false otherwise
+  static bool isNetworkFailure(ApproovTokenFetchStatus status) {
+    switch (status) {
+      case ApproovTokenFetchStatus.NO_NETWORK:
+      case ApproovTokenFetchStatus.POOR_NETWORK:
+      case ApproovTokenFetchStatus.MITM_DETECTED:
+        return true;
+      default:
+        return false;
+    }
+  }
 
   /// Handles precheck results.
   ///
@@ -344,26 +426,19 @@ class ApproovServiceMutator {
   /// Handles direct `fetchToken` API results.
   ///
   /// Default behavior:
-  /// - accepts `SUCCESS` and `NO_APPROOV_SERVICE`
+  /// - accepts `SUCCESS` only
   /// - throws [ApproovNetworkException] for network-related failures
-  /// - throws [ApproovException] for all other statuses
+  /// - throws [ApproovException] for all other statuses, `NO_APPROOV_SERVICE` included
   ///
   /// @param approovResults is the fetch result
   /// @throws ApproovException for any disallowed status
   FutureOr<void> handleFetchTokenResult(
       ApproovTokenFetchResult approovResults) {
     final status = approovResults.tokenFetchStatus;
-    final url = approovResults.requestURL ?? "";
-    if ((status == ApproovTokenFetchStatus.SUCCESS) ||
-        (status == ApproovTokenFetchStatus.NO_APPROOV_SERVICE)) {
-      return null;
-    }
-    if ((status == ApproovTokenFetchStatus.NO_NETWORK) ||
-        (status == ApproovTokenFetchStatus.POOR_NETWORK) ||
-        (status == ApproovTokenFetchStatus.MITM_DETECTED)) {
-      throw ApproovNetworkException("fetchToken for $url: ${status.name}");
-    }
-    throw ApproovException("fetchToken for $url: ${status.name}");
+    if (status == ApproovTokenFetchStatus.SUCCESS) return null;
+    final message = "fetchToken for ${loggableURL(approovResults.requestURL)}: ${status.name}";
+    if (isNetworkFailure(status)) throw ApproovNetworkException(message);
+    throw ApproovException(message);
   }
 
   /// Handles direct `fetchSecureString` API results.
@@ -447,127 +522,77 @@ class ApproovServiceMutator {
 
   /// Handles token fetch result during interceptor request processing.
   ///
+  /// The result decides the Approov headers, never the secure strings, which are only substituted for `SUCCESS`
+  /// and `UNPROTECTED_URL` over https. True on `SUCCESS` adds the token and trace headers, true on a failure status
+  /// adds the token header with an empty token or the status and any trace header, and `UNKNOWN_URL` or
+  /// `UNPROTECTED_URL` add nothing whatever this returns. True on `BAD_URL`, or for any request that is not https,
+  /// sends the request untouched. Note that for a failure on a host that is not an Approov API domain (not in the
+  /// SDK pin set) the request is sent untouched whatever this returns, unless an overriding implementation throws
+  /// its own exception.
+  ///
   /// Default behavior:
-  /// - continues for `SUCCESS` and `UNPROTECTED_URL`
-  /// - skips token/header mutation for `NO_APPROOV_SERVICE` and `UNKNOWN_URL`
-  /// - on `NO_NETWORK` / `POOR_NETWORK` / `MITM_DETECTED`, continues when
-  ///   `approovResults.useApproovStatusIfNoToken` is enabled so service-layer
-  ///   token-header fallback can inject the status enum
-  /// - otherwise for network failures, either throws or skips based on
-  ///   `approovResults.proceedOnNetworkFail`
+  /// - returns true for `SUCCESS` and `NO_APPROOV_SERVICE`
+  /// - returns false for `UNKNOWN_URL` and `UNPROTECTED_URL`
+  /// - on `NO_NETWORK` / `POOR_NETWORK` / `MITM_DETECTED`, returns true when
+  ///   `approovResults.useApproovStatusIfNoToken` is enabled, otherwise throws [ApproovNetworkException]
   /// - throws [ApproovException] for all other statuses
   ///
   /// @param approovResults is the interceptor token fetch result
   /// @param url is the request URL being processed
-  /// @return true to continue request mutation, false to skip mutation
-  /// @throws ApproovException for disallowed failure statuses
+  /// @return true to proceed with the Approov headers the status allows, false to proceed without them
+  /// @throws ApproovException if the request is to be aborted
   FutureOr<bool> handleInterceptorFetchTokenResult(
       ApproovTokenFetchResult approovResults, String url) {
     final status = approovResults.tokenFetchStatus;
     switch (status) {
       case ApproovTokenFetchStatus.SUCCESS:
-        return true;
-      case ApproovTokenFetchStatus.NO_NETWORK:
-      case ApproovTokenFetchStatus.POOR_NETWORK:
-      case ApproovTokenFetchStatus.MITM_DETECTED:
-        if (approovResults.useApproovStatusIfNoToken) {
-          return true;
-        }
-        if (!approovResults.proceedOnNetworkFail) {
-          throw ApproovNetworkException(
-              "Approov token fetch for $url: ${status.name}");
-        }
-        return false;
       case ApproovTokenFetchStatus.NO_APPROOV_SERVICE:
-      case ApproovTokenFetchStatus.UNKNOWN_URL:
-        return false;
-      case ApproovTokenFetchStatus.UNPROTECTED_URL:
+        // NO_APPROOV_SERVICE proceeds with an empty token header (or the status) and any trace ID
         return true;
+      case ApproovTokenFetchStatus.UNKNOWN_URL:
+      case ApproovTokenFetchStatus.UNPROTECTED_URL:
+        return false;
       default:
-        throw ApproovException("Approov token fetch for $url: ${status.name}");
+        final message = "Approov token fetch for ${loggableURL(url)}: ${status.name}";
+        if (isNetworkFailure(status)) {
+          // a network failure proceeds if the status is to be sent in the token header instead
+          if (approovResults.useApproovStatusIfNoToken) return true;
+          throw markStandardDecision(ApproovNetworkException(message));
+        }
+        throw markStandardDecision(ApproovException(message));
     }
   }
 
-  /// Handles secure string substitution result for a header.
+  /// Handles secure string substitution result for a header. This is only called for a request to a
+  /// token-protected or secrets-only API over https. If the request proceeds without a secure string then the
+  /// fetch status name replaces the placeholder after any required prefix, except for `UNKNOWN_KEY` where the
+  /// value is left as the app wrote it.
   ///
-  /// Default behavior:
-  /// - returns true only for `SUCCESS`
-  /// - returns false for `UNKNOWN_KEY`
-  /// - on network failures, either throws or returns false based on
-  ///   `approovResults.proceedOnNetworkFail`
-  /// - throws [ApproovRejectionException] for `REJECTED`
-  /// - throws [ApproovException] for all other statuses
+  /// Default behavior returns true only for `SUCCESS` and never throws.
   ///
   /// @param approovResults is the secure string fetch result
   /// @param header is the header name being substituted
-  /// @return true to apply substitution, false to leave original value
-  /// @throws ApproovException for disallowed failure statuses
+  /// @return true to apply substitution, false to skip it
+  /// @throws ApproovException if an overriding implementation aborts the request
   FutureOr<bool> handleInterceptorHeaderSubstitutionResult(
       ApproovTokenFetchResult approovResults, String header) {
-    final status = approovResults.tokenFetchStatus;
-    switch (status) {
-      case ApproovTokenFetchStatus.SUCCESS:
-        return true;
-      case ApproovTokenFetchStatus.REJECTED:
-        throw ApproovRejectionException(
-            "Header substitution for $header: ${status.name}: ${approovResults.arc} ${approovResults.rejectionReasons}",
-            approovResults.arc,
-            approovResults.rejectionReasons);
-      case ApproovTokenFetchStatus.NO_NETWORK:
-      case ApproovTokenFetchStatus.POOR_NETWORK:
-      case ApproovTokenFetchStatus.MITM_DETECTED:
-        if (!approovResults.proceedOnNetworkFail) {
-          throw ApproovNetworkException(
-              "Header substitution for $header: ${status.name}");
-        }
-        return false;
-      case ApproovTokenFetchStatus.UNKNOWN_KEY:
-        return false;
-      default:
-        throw ApproovException(
-            "Header substitution for $header: ${status.name}");
-    }
+    return approovResults.tokenFetchStatus == ApproovTokenFetchStatus.SUCCESS;
   }
 
-  /// Handles secure string substitution result for a query parameter.
+  /// Handles secure string substitution result for a query parameter. This is only called for a request to a
+  /// token-protected or secrets-only API over https, and never for the query of a redirect target. If the request
+  /// proceeds without a secure string then the fetch status name replaces the placeholder, except for
+  /// `UNKNOWN_KEY` where the value is left as the app wrote it.
   ///
-  /// Default behavior:
-  /// - returns true only for `SUCCESS`
-  /// - returns false for `UNKNOWN_KEY`
-  /// - on network failures, either throws or returns false based on
-  ///   `approovResults.proceedOnNetworkFail`
-  /// - throws [ApproovRejectionException] for `REJECTED`
-  /// - throws [ApproovException] for all other statuses
+  /// Default behavior returns true only for `SUCCESS` and never throws.
   ///
   /// @param approovResults is the secure string fetch result
   /// @param queryKey is the query parameter key being substituted
-  /// @return true to apply substitution, false to leave original value
-  /// @throws ApproovException for disallowed failure statuses
+  /// @return true to apply substitution, false to skip it
+  /// @throws ApproovException if an overriding implementation aborts the request
   FutureOr<bool> handleInterceptorQueryParamSubstitutionResult(
       ApproovTokenFetchResult approovResults, String queryKey) {
-    final status = approovResults.tokenFetchStatus;
-    switch (status) {
-      case ApproovTokenFetchStatus.SUCCESS:
-        return true;
-      case ApproovTokenFetchStatus.REJECTED:
-        throw ApproovRejectionException(
-            "Query parameter substitution for $queryKey: ${status.name}: ${approovResults.arc} ${approovResults.rejectionReasons}",
-            approovResults.arc,
-            approovResults.rejectionReasons);
-      case ApproovTokenFetchStatus.NO_NETWORK:
-      case ApproovTokenFetchStatus.POOR_NETWORK:
-      case ApproovTokenFetchStatus.MITM_DETECTED:
-        if (!approovResults.proceedOnNetworkFail) {
-          throw ApproovNetworkException(
-              "Query parameter substitution for $queryKey: ${status.name}");
-        }
-        return false;
-      case ApproovTokenFetchStatus.UNKNOWN_KEY:
-        return false;
-      default:
-        throw ApproovException(
-            "Query parameter substitution for $queryKey: ${status.name}");
-    }
+    return approovResults.tokenFetchStatus == ApproovTokenFetchStatus.SUCCESS;
   }
 
   /// Called after interceptor processing finishes for a request.
@@ -591,15 +616,45 @@ class ApproovServiceMutator {
   }
 }
 
+// _CloseFailureMutator makes the decisions of the base class, which abort a request on a token fetch failure.
+class _CloseFailureMutator extends ApproovServiceMutator {
+  @override
+  String toString() => "ApproovServiceMutator.CLOSE_FAILURE";
+}
+
+// _AlwaysProceedMutator makes decisions that never abort a request.
+class _AlwaysProceedMutator extends ApproovServiceMutator {
+  @override
+  String toString() => "ApproovServiceMutator.ALWAYS_PROCEED";
+
+  @override
+  FutureOr<bool> handleInterceptorFetchTokenResult(ApproovTokenFetchResult approovResults, String url) {
+    switch (approovResults.tokenFetchStatus) {
+      case ApproovTokenFetchStatus.UNKNOWN_URL:
+      case ApproovTokenFetchStatus.UNPROTECTED_URL:
+        // continue without any headers for unprotected URLs
+        return false;
+      default:
+        // SUCCESS adds the token, while any failure proceeds with an empty token header or the status in it
+        return true;
+    }
+  }
+}
+
 /// Base exception for Approov SDK and mutator related failures.
 class ApproovException implements Exception {
   /// Root failure reason.
   String? cause;
 
+  /// The error that caused this exception, such as a RequiredBodyDigestException that fails message signing, or
+  /// null if there is none.
+  final Object? error;
+
   /// Creates a new exception with a message.
   ///
   /// @param cause is the underlying error reason
-  ApproovException(String cause) {
+  /// @param error is the error that caused this exception, or null if there is none
+  ApproovException(String cause, {this.error}) {
     this.cause = cause;
   }
 

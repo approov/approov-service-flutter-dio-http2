@@ -4,6 +4,7 @@ import 'dart:typed_data';
 import 'package:dio/dio.dart';
 
 import 'approov_transport_core.dart';
+import 'request_mutator.dart';
 
 class ApproovMappedDioRequest {
   const ApproovMappedDioRequest({
@@ -25,6 +26,7 @@ class ApproovDioRequestMapper {
     Stream<Uint8List>? requestStream, {
     required int maxBodyBytesForSigning,
     required ApproovBodySigningPolicy bodySigningPolicy,
+    ApproovServiceMutator? mutator,
   }) async {
     final headers = headersFromDio(options.headers);
 
@@ -36,6 +38,7 @@ class ApproovDioRequestMapper {
           headers: headers,
           bodyBytes: null,
           bodyIsStreaming: false,
+          mutator: mutator,
         ),
         requestStream: null,
         replayableBodyBytes: null,
@@ -51,18 +54,15 @@ class ApproovDioRequestMapper {
             headers: headers,
             bodyBytes: null,
             bodyIsStreaming: true,
+            mutator: mutator,
           ),
           requestStream: requestStream,
           replayableBodyBytes: null,
         );
       case ApproovBodySigningPolicy.failIfBodyDigestRequiredAndStreaming:
-        throw DioException(
-          requestOptions: options,
-          type: DioExceptionType.unknown,
-          message: 'Streaming request bodies are not allowed by the configured '
-              'Approov body signing policy.',
-        );
       case ApproovBodySigningPolicy.bufferUpToLimit:
+        // dio passes every body as a stream, so the body is buffered up to the limit and only a body over the limit
+        // is treated as streaming
         final chunks = <Uint8List>[];
         var total = 0;
         final iterator = StreamIterator<Uint8List>(requestStream);
@@ -71,6 +71,17 @@ class ApproovDioRequestMapper {
           chunks.add(chunk);
           total += chunk.length;
           if (total > maxBodyBytesForSigning) {
+            // a streaming body is rejected before Approov request preparation if the policy requires it
+            if (bodySigningPolicy ==
+                ApproovBodySigningPolicy.failIfBodyDigestRequiredAndStreaming) {
+              await iterator.cancel();
+              throw DioException(
+                requestOptions: options,
+                type: DioExceptionType.unknown,
+                message: 'Request body over $maxBodyBytesForSigning bytes is '
+                    'not allowed by the Approov body signing policy',
+              );
+            }
             return ApproovMappedDioRequest(
               request: ApproovTransportRequest(
                 method: options.method,
@@ -78,6 +89,7 @@ class ApproovDioRequestMapper {
                 headers: headers,
                 bodyBytes: null,
                 bodyIsStreaming: true,
+                mutator: mutator,
               ),
               requestStream: _streamFromBufferedPrefixAndIterator(
                 chunks,
@@ -100,6 +112,7 @@ class ApproovDioRequestMapper {
             headers: headers,
             bodyBytes: bodyBytes,
             bodyIsStreaming: false,
+            mutator: mutator,
           ),
           requestStream: Stream<Uint8List>.fromIterable(chunks),
           replayableBodyBytes: bodyBytes,

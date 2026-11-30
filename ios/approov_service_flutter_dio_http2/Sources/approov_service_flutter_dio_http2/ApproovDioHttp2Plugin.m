@@ -17,7 +17,7 @@
 * OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 */
 
-#import "ApproovDioHttp2Plugin.h"
+#import "./include/approov_service_flutter_dio_http2/ApproovDioHttp2Plugin.h"
 #import "Approov/Approov.h"
 
 // Timeout in seconds for a getting the host certificates
@@ -100,6 +100,19 @@ static const NSTimeInterval FETCH_CERTIFICATES_TIMEOUT = 3;
 // see interface for documentation
 - (void)fetchWithURL:(NSURL *_Nonnull)url
 {
+    // only an https URL presents certificates, so do not send a request for any other scheme
+    if ((url.scheme == nil) || ([url.scheme caseInsensitiveCompare:@"https"] != NSOrderedSame)) {
+        _results[@"TransactionID"] = _transactionID;
+        _results[@"Error"] = @"Host certificates are only available for an https URL";
+        dispatch_group_leave(_group);
+        if (_channel != nil) {
+            dispatch_async(dispatch_get_main_queue(), ^{
+                [self->_channel invokeMethod:@"response" arguments:self->_results];
+            });
+        }
+        return;
+    }
+
     // create the request
     NSMutableURLRequest *certFetchRequest = [NSMutableURLRequest requestWithURL:url];
     [certFetchRequest setTimeoutInterval:FETCH_CERTIFICATES_TIMEOUT];
@@ -479,6 +492,33 @@ static const NSTimeInterval FETCH_CERTIFICATES_TIMEOUT = 3;
     } else if ([@"setDataHashInToken" isEqualToString:call.method]) {
         [Approov setDataHashInToken:call.arguments[@"data"]];
         result(nil);
+    } else if ([@"setInstallAttrsInToken" isEqualToString:call.method]) {
+        // the SDK requires a non-nil string for the install attributes
+        NSString *attrs = call.arguments[@"attrs"];
+        if (![attrs isKindOfClass:[NSString class]]) {
+            result([FlutterError errorWithCode:@"Approov.setInstallAttrsInToken"
+                                       message:@"install attributes must be a string"
+                                       details:nil]);
+            return;
+        }
+        @try {
+            [Approov setInstallAttrsInToken:attrs];
+            result(nil);
+        }
+        @catch (NSException *exception) {
+            result([FlutterError errorWithCode:@"Approov.setInstallAttrsInToken"
+                                       message:exception.reason
+                                       details:nil]);
+        }
+    } else if ([@"getServerAdjustedCurrentTimeMS" isEqualToString:call.method]) {
+        @try {
+            result([NSNumber numberWithLongLong:[Approov getServerAdjustedCurrentTimeMS]]);
+        }
+        @catch (NSException *exception) {
+            result([FlutterError errorWithCode:@"Approov.getServerAdjustedCurrentTimeMS"
+                                       message:exception.reason
+                                       details:nil]);
+        }
     } else if ([@"setDevKey" isEqualToString:call.method]) {
         [Approov setDevKey:call.arguments[@"devKey"]];
         result(nil);
@@ -514,8 +554,15 @@ static const NSTimeInterval FETCH_CERTIFICATES_TIMEOUT = 3;
                                        details:nil]);
         }
     } else if ([@"setUserProperty" isEqualToString:call.method]) {
-        [Approov setUserProperty:call.arguments[@"property"]];
-        result(nil);
+        @try {
+            [Approov setUserProperty:call.arguments[@"property"]];
+            result(nil);
+        }
+        @catch (NSException *exception) {
+            result([FlutterError errorWithCode:@"Approov.setUserProperty"
+                                       message:exception.reason
+                                       details:nil]);
+        }
     } else if ([@"fetchHostCertificates" isEqualToString:call.method]) {
         NSString *urlString = call.arguments[@"url"];
         NSURL *url = [NSURL URLWithString:urlString];

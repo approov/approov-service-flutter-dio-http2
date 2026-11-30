@@ -2,6 +2,8 @@ import 'dart:async';
 import 'dart:io';
 import 'dart:typed_data';
 
+import 'request_mutator.dart';
+
 /// Policy used when Dio provides a streaming request body.
 enum ApproovBodySigningPolicy {
   /// Never buffer a streaming body for signing. The core receives
@@ -12,7 +14,9 @@ enum ApproovBodySigningPolicy {
   /// limit are replayed, but exposed to the core as streaming.
   bufferUpToLimit,
 
-  /// Reject any streaming body before Approov request preparation.
+  /// Buffer the body up to the adapter's signing limit, as [bufferUpToLimit]
+  /// does. A body over the limit is rejected before Approov request
+  /// preparation.
   failIfBodyDigestRequiredAndStreaming,
 }
 
@@ -39,6 +43,7 @@ class ApproovTransportRequest {
     required this.headers,
     required this.bodyBytes,
     required this.bodyIsStreaming,
+    this.mutator,
   });
 
   final String method;
@@ -46,6 +51,10 @@ class ApproovTransportRequest {
   final Map<String, List<String>> headers;
   final Uint8List? bodyBytes;
   final bool bodyIsStreaming;
+
+  /// The mutator that processed the first hop of this request, so that a redirect is protected with the same
+  /// decisions. Null on the first hop, where the current service mutator is used.
+  final ApproovServiceMutator? mutator;
 }
 
 /// Transport-neutral prepared request returned by the Approov core.
@@ -60,6 +69,7 @@ class ApproovPreparedRequest {
     required this.shouldApplyPinning,
     this.bodyStream,
     this.mutations,
+    this.mutator,
   });
 
   factory ApproovPreparedRequest.fromRequest(
@@ -68,6 +78,7 @@ class ApproovPreparedRequest {
     bool shouldApplyPinning = true,
     Stream<Uint8List>? bodyStream,
     Object? mutations,
+    ApproovServiceMutator? mutator,
   }) {
     return ApproovPreparedRequest(
       method: request.method,
@@ -79,6 +90,7 @@ class ApproovPreparedRequest {
       shouldApplyPinning: shouldApplyPinning,
       bodyStream: bodyStream,
       mutations: mutations,
+      mutator: mutator ?? request.mutator,
     );
   }
 
@@ -91,6 +103,10 @@ class ApproovPreparedRequest {
   final bool shouldApplyPinning;
   final Stream<Uint8List>? bodyStream;
   final Object? mutations;
+
+  /// The mutator that made the decisions for this request. Pass it in the [ApproovTransportRequest] of each
+  /// redirect hop.
+  final ApproovServiceMutator? mutator;
 }
 
 /// Pinning state prepared asynchronously before dio_http2_adapter creates a

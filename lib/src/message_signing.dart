@@ -2,6 +2,7 @@ import 'dart:collection';
 import 'dart:convert';
 import 'dart:typed_data';
 
+import 'package:collection/collection.dart' show mergeSort;
 import 'package:crypto/crypto.dart';
 
 import 'structured_fields.dart';
@@ -19,6 +20,24 @@ String _componentIdentifierValue(SfItem item) {
     throw StateError('Component identifiers must be sf-string values');
   }
   return bareItem.value as String;
+}
+
+/// Thrown when a body digest that is configured as required cannot be made. This error fails the request,
+/// while other message signing errors let the request continue without a signature.
+class RequiredBodyDigestException extends StateError {
+  /// Creates the exception.
+  ///
+  /// @param message is the reason the digest cannot be made
+  RequiredBodyDigestException(String message) : super(message);
+}
+
+/// Thrown when the signature algorithm is unknown or missing. This error fails the request, so that a
+/// configuration error does not silently stop message signing.
+class UnsupportedSignatureAlgorithmException extends StateError {
+  /// Creates the exception.
+  ///
+  /// @param message is the reason the algorithm cannot be used
+  UnsupportedSignatureAlgorithmException(String message) : super(message);
 }
 
 /// Holds configuration for message signature parameters, mirroring the Swift implementation.
@@ -126,9 +145,94 @@ class SignatureParameters {
       _buildComponentIdentifier('@signature-params', null);
 
   /// Serializes the signature parameters into the canonical inner list representation.
-  String serializeComponentValue() {
+  String serializeComponentValue() => toInnerList().serialize();
+
+  /// Gets the signature parameters as the Structured Field inner list used for a Signature-Input member.
+  ///
+  /// @return the inner list of the covered components with the signature parameters
+  SfInnerList toInnerList() {
     final parameters = _parameters.isEmpty ? null : _parameters;
-    return SfInnerList(_componentIdentifiers, parameters).serialize();
+    return SfInnerList(_componentIdentifiers, parameters);
+  }
+}
+
+/// One signature of a request, to be added to the Signature and Signature-Input headers.
+class ApproovSignatureEntry {
+  /// Creates a signature entry.
+  ///
+  /// @param label is the signature identifier, such as "install" or "account"
+  /// @param parameters is the signature parameters the signature was made with, including its alg
+  /// @param signature is the signature bytes
+  /// @param signatureBase is the signature base that was signed, or null to leave it out of the
+  /// Signature-Base-Digest header
+  ApproovSignatureEntry(this.label, this.parameters, this.signature,
+      {this.signatureBase});
+
+  final String label;
+  final SignatureParameters parameters;
+  final Uint8List signature;
+  final String? signatureBase;
+}
+
+/// The Signature, Signature-Input and Signature-Base-Digest header values of a signed request.
+class ApproovSignatureHeaders {
+  ApproovSignatureHeaders._(
+      this.signature, this.signatureInput, this.signatureBaseDigest);
+
+  // the Signature header value, a dictionary of Byte Sequence members
+  final String signature;
+
+  // the Signature-Input header value, a dictionary of inner list members
+  final String signatureInput;
+
+  // the Signature-Base-Digest debug header value, a dictionary of the SHA-256 digests of the signature bases,
+  // or null if no entry has a signature base
+  final String? signatureBaseDigest;
+
+  /// Builds the header values for the signatures of a request. Each signature is a member of the same
+  /// Structured Field Dictionaries, with the install signature first and the account signature second.
+  ///
+  /// @param entries is the signatures of the request
+  /// @return the header values
+  /// @throws ArgumentError if there is no entry or a label is repeated
+  static ApproovSignatureHeaders build(List<ApproovSignatureEntry> entries) {
+    if (entries.isEmpty) {
+      throw ArgumentError('No signature to add');
+    }
+
+    // put the install signature first and the account signature second, keeping any other in its order
+    int rank(ApproovSignatureEntry entry) {
+      if (entry.label == ApproovMessageSigning.sigIdInstall) return 0;
+      if (entry.label == ApproovMessageSigning.sigIdAccount) return 1;
+      return 2;
+    }
+
+    final ordered = List<ApproovSignatureEntry>.of(entries);
+    mergeSort(ordered, compare: (a, b) => rank(a).compareTo(rank(b)));
+
+    // collect the dictionary members of each header
+    final signatures = LinkedHashMap<String, SfDictionaryMember>();
+    final inputs = LinkedHashMap<String, SfDictionaryMember>();
+    final digests = LinkedHashMap<String, SfDictionaryMember>();
+    for (final entry in ordered) {
+      if (signatures.containsKey(entry.label)) {
+        throw ArgumentError('Repeated signature label: ${entry.label}');
+      }
+      signatures[entry.label] =
+          SfDictionaryMember.item(SfItem.byteSequence(entry.signature));
+      inputs[entry.label] =
+          SfDictionaryMember.innerList(entry.parameters.toInnerList());
+      final base = entry.signatureBase;
+      if (base != null) {
+        final digest = sha256.convert(utf8.encode(base)).bytes;
+        digests[entry.label] = SfDictionaryMember.item(
+            SfItem.byteSequence(Uint8List.fromList(digest)));
+      }
+    }
+    return ApproovSignatureHeaders._(
+        SfDictionary(signatures).serialize(),
+        SfDictionary(inputs).serialize(),
+        digests.isEmpty ? null : SfDictionary(digests).serialize());
   }
 }
 
@@ -140,10 +244,19 @@ class SignatureParametersFactory {
   SignatureParameters? _baseParameters;
   String? _bodyDigestAlgorithm;
   bool _bodyDigestRequired = false;
+
+  // true to produce the install message signature (ECDSA P-256 with the per installation key)
+  bool _useInstallMessageSigning = false;
+
+  // true to produce the account message signature (HMAC-SHA256 with the account key), so that a bare
+  // factory produces the account signature only
   bool _useAccountMessageSigning = true;
   bool _addCreated = false;
   int _expiresLifetimeSeconds = 0;
   bool _addApproovTokenHeader = false;
+
+  // true to add the Approov trace ID header to the covered components when the request carries it
+  bool _addApproovTraceIDHeader = false;
   final List<String> _optionalHeaders = <String>[];
   bool _debugMode = false;
 
@@ -166,16 +279,48 @@ class SignatureParametersFactory {
     return this;
   }
 
-  /// Switches signing to the install (ECDSA) key path.
+  /// Sets the factory to produce only the install message signature (ECDSA P-256).
+  ///
+  /// @return this factory for method chaining
   SignatureParametersFactory setUseInstallMessageSigning() {
+    _useInstallMessageSigning = true;
     _useAccountMessageSigning = false;
     return this;
   }
 
-  /// Switches signing to the account (HMAC) key path.
+  /// Sets the factory to produce only the account message signature (HMAC-SHA256). This is the default of a
+  /// newly constructed factory.
+  ///
+  /// @return this factory for method chaining
   SignatureParametersFactory setUseAccountMessageSigning() {
+    _useInstallMessageSigning = false;
     _useAccountMessageSigning = true;
     return this;
+  }
+
+  /// Sets the factory to produce both the install and the account message signatures, as the members
+  /// "install" and "account" of the same Signature and Signature-Input headers over the same covered
+  /// components.
+  ///
+  /// @return this factory for method chaining
+  SignatureParametersFactory setUseInstallAndAccountMessageSigning() {
+    _useInstallMessageSigning = true;
+    _useAccountMessageSigning = true;
+    return this;
+  }
+
+  /// Gets the signature algorithms of this factory, in the order the signatures are added to the request.
+  ///
+  /// @return a new list of the algorithm identifiers
+  /// @throws StateError if no signature is enabled
+  List<String> getAlgs() {
+    final algs = <String>[];
+    if (_useInstallMessageSigning) algs.add(ApproovMessageSigning.algES256);
+    if (_useAccountMessageSigning) algs.add(ApproovMessageSigning.algHS256);
+    if (algs.isEmpty) {
+      throw StateError('No message signing algorithm is enabled');
+    }
+    return algs;
   }
 
   /// Enables or disables emitting the `created` parameter.
@@ -196,6 +341,16 @@ class SignatureParametersFactory {
     return this;
   }
 
+  /// Sets whether the Approov trace ID header is added to the covered components when the request carries it.
+  /// This is off by default.
+  ///
+  /// @param add is true to cover the Approov trace ID header
+  /// @return this factory for method chaining
+  SignatureParametersFactory setAddApproovTraceIDHeader(bool add) {
+    _addApproovTraceIDHeader = add;
+    return this;
+  }
+
   /// Adds additional headers to sign when present on the request.
   SignatureParametersFactory addOptionalHeaders(List<String> headers) {
     for (final header in headers) {
@@ -213,16 +368,38 @@ class SignatureParametersFactory {
     return this;
   }
 
-  /// Builds a concrete parameter set for the supplied signing context.
-  SignatureParameters build(ApproovSigningContext context) {
+  /// Builds the signature parameters for a request. If the base parameters carry an algorithm then the
+  /// parameters keep it. Otherwise, if the factory has one algorithm then the parameters carry it, and if the
+  /// factory has both algorithms then the parameters carry no algorithm, and the caller makes a copy for each
+  /// algorithm of getAlgs() with SignatureParameters.copy and setAlg, so that each signature covers the same
+  /// components.
+  ///
+  /// @param context is the request to be signed
+  /// @param alg is the algorithm to set on the parameters, or null to use the algorithm of the factory
+  /// @return the signature parameters
+  /// @throws UnsupportedSignatureAlgorithmException if alg is not a supported algorithm
+  /// @throws RequiredBodyDigestException if a body digest configured as required cannot be made
+  SignatureParameters build(ApproovSigningContext context, {String? alg}) {
     final params = _baseParameters != null
         ? SignatureParameters.copy(_baseParameters!)
         : SignatureParameters();
     params.debugMode = _debugMode;
-    params.setAlg(
-        _useAccountMessageSigning ? 'hmac-sha256' : 'ecdsa-p256-sha256');
+    if (alg != null) {
+      // check the algorithm is supported before it is used
+      ApproovMessageSigning.signatureIdForAlg(alg);
+      params.setAlg(alg);
+    } else if ((params.algorithmIdentifier == null) &&
+        (_useInstallMessageSigning != _useAccountMessageSigning)) {
+      // a single algorithm is set on the parameters unless the base parameters carry one, while both
+      // algorithms leave it to the caller
+      params.setAlg(_useAccountMessageSigning
+          ? ApproovMessageSigning.algHS256
+          : ApproovMessageSigning.algES256);
+    }
 
-    final now = DateTime.now().toUtc().millisecondsSinceEpoch ~/ 1000;
+    final now = (context.signatureTimeMs ??
+            DateTime.now().toUtc().millisecondsSinceEpoch) ~/
+        1000;
     if (_addCreated) params.setCreated(now);
     if (_expiresLifetimeSeconds > 0)
       params.setExpires(now + _expiresLifetimeSeconds);
@@ -231,6 +408,13 @@ class SignatureParametersFactory {
       final tokenHeader = context.tokenHeaderName;
       if (tokenHeader != null && context.hasField(tokenHeader)) {
         params.addComponentIdentifier(tokenHeader);
+      }
+    }
+
+    if (_addApproovTraceIDHeader) {
+      final traceIDHeader = context.traceIDHeaderName;
+      if ((traceIDHeader != null) && context.hasField(traceIDHeader)) {
+        params.addComponentIdentifier(traceIDHeader);
       }
     }
 
@@ -284,6 +468,17 @@ class SignatureParametersFactory {
       'content-length',
       'content-type'
     ]).setBodyDigestConfig(SignatureDigest.sha256.identifier, required: false);
+  }
+
+  /// Generates the default Approov configuration set to produce both the install and the account message
+  /// signatures. This is generateDefaultFactory().setUseInstallAndAccountMessageSigning().
+  ///
+  /// @param overrideBase is the base parameters to use, or null for the default covered components
+  /// @return a new factory
+  static SignatureParametersFactory generateCombinedFactory(
+      {SignatureParameters? overrideBase}) {
+    return generateDefaultFactory(overrideBase: overrideBase)
+        .setUseInstallAndAccountMessageSigning();
   }
 }
 
@@ -342,6 +537,8 @@ class ApproovSigningContext {
     required Map<String, List<String>> headers,
     required this.bodyBytes,
     required this.tokenHeaderName,
+    this.traceIDHeaderName,
+    this.signatureTimeMs,
     this.onSetHeader,
     this.onAddHeader,
   }) : _headers = LinkedHashMap<String, List<String>>.fromEntries(
@@ -352,6 +549,13 @@ class ApproovSigningContext {
   final Uri uri;
   final Uint8List? bodyBytes;
   final String? tokenHeaderName;
+
+  // the name of the Approov trace ID header added to the request, or null if there is none
+  final String? traceIDHeaderName;
+
+  // the time of signing in milliseconds since the epoch, used for the created and expires parameters,
+  // normally the server adjusted time, or null to use the device clock
+  final int? signatureTimeMs;
   final LinkedHashMap<String, List<String>> _headers;
 
   final void Function(String name, String value)? onSetHeader;
@@ -384,13 +588,13 @@ class ApproovSigningContext {
         case '@scheme':
           return uri.scheme;
         case '@target-uri':
-          return uri.toString();
+          return _targetUri();
         case '@request-target':
           return _requestTarget();
         case '@path':
           return uri.path.isEmpty ? '/' : uri.path;
         case '@query':
-          return uri.hasQuery ? uri.query : '';
+          return '?${uri.query}';
         case '@query-param':
           final paramValue = component.parameters.asMap()['name'];
           if (paramValue == null) {
@@ -412,11 +616,17 @@ class ApproovSigningContext {
   }
 
   /// Ensures the `Content-Digest` header exists by hashing the request body.
+  ///
+  /// @param digest is the digest algorithm to use
+  /// @param required is true if the request must fail when no digest can be made
+  /// @return the Content-Digest header value, or null if there is no body to hash
+  /// @throws RequiredBodyDigestException if the digest is required and there is no body to hash
   String? ensureContentDigest(SignatureDigest digest,
       {required bool required}) {
     if (bodyBytes == null) {
       if (required) {
-        throw StateError('Body digest required but body is not available');
+        throw RequiredBodyDigestException(
+            'Message signing: required body digest not generated');
       }
       return null;
     }
@@ -430,14 +640,32 @@ class ApproovSigningContext {
     return headerValue;
   }
 
-  /// Returns the authority component normalized per HTTP request rules.
+  /// Gets the @authority derived component, which is the lowercase host, in brackets for an IPv6 address,
+  /// followed by the port only if it is not the default port of the scheme.
+  ///
+  /// @return the authority of the request
   String _authority() {
-    if ((uri.scheme == 'http' && uri.port == 80) ||
-        (uri.scheme == 'https' && uri.port == 443) ||
+    final host = uri.host.toLowerCase();
+    final authority = host.contains(':') ? '[$host]' : host;
+    if (((uri.scheme == 'http') && (uri.port == 80)) ||
+        ((uri.scheme == 'https') && (uri.port == 443)) ||
         (uri.port == 0)) {
-      return uri.host;
+      return authority;
     }
-    return '${uri.host}:${uri.port}';
+    return '$authority:${uri.port}';
+  }
+
+  /// Gets the @target-uri derived component, which is the URI as it is sent: without the fragment, without
+  /// an explicit default port and with "/" as an empty path. Note that Dart's Uri already leaves out the
+  /// default port of the scheme.
+  ///
+  /// @return the target URI of the request
+  String _targetUri() {
+    var target = uri.removeFragment();
+    if (target.hasAuthority && target.path.isEmpty) {
+      target = target.replace(path: '/');
+    }
+    return target.toString();
   }
 
   /// Builds the request-target pseudo-component used by HTTP signatures.
@@ -471,32 +699,222 @@ class ApproovSigningContext {
 
 /// Coordinates signature parameter factories across different hosts.
 class ApproovMessageSigning {
+  // the algorithm identifier of the install message signature
+  static const String algES256 = 'ecdsa-p256-sha256';
+
+  // the algorithm identifier of the account message signature
+  static const String algHS256 = 'hmac-sha256';
+
+  // the signature identifier (dictionary member name) of the install message signature
+  static const String sigIdInstall = 'install';
+
+  // the signature identifier (dictionary member name) of the account message signature
+  static const String sigIdAccount = 'account';
+
   SignatureParametersFactory? _defaultFactory;
+
+  // factories for individual hosts, keyed by the lowercase host name without any port
   final Map<String, SignatureParametersFactory> _hostFactories = {};
 
-  /// Sets the fallback factory used when a host-specific one is absent.
-  ApproovMessageSigning setDefaultFactory(SignatureParametersFactory factory) {
+  /// Gets the signature identifier used as the Signature and Signature-Input member name for an algorithm.
+  ///
+  /// @param alg is the algorithm identifier
+  /// @return "install" for ecdsa-p256-sha256 or "account" for hmac-sha256
+  /// @throws UnsupportedSignatureAlgorithmException if alg is not a supported algorithm
+  static String signatureIdForAlg(String alg) {
+    switch (alg) {
+      case algES256:
+        return sigIdInstall;
+      case algHS256:
+        return sigIdAccount;
+      default:
+        throw UnsupportedSignatureAlgorithmException(
+            'Message signing: unsupported algorithm identifier: $alg');
+    }
+  }
+
+  /// Sets the factory used for every host without a factory of its own.
+  ///
+  /// @param factory is the factory to use, or null to sign nothing for such hosts
+  /// @return this object for method chaining
+  ApproovMessageSigning setDefaultFactory(SignatureParametersFactory? factory) {
     _defaultFactory = factory;
     return this;
   }
 
-  /// Registers a signature parameters factory for a specific host.
+  /// Sets the factory for a specific host. The host name is not case sensitive.
+  ///
+  /// @param host is the host name without any port
+  /// @param factory is the factory to use, or null to remove the factory for the host
+  /// @return this object for method chaining
   ApproovMessageSigning putHostFactory(
-      String host, SignatureParametersFactory factory) {
-    _hostFactories[host] = factory;
+      String host, SignatureParametersFactory? factory) {
+    final key = host.toLowerCase();
+    if (factory == null) {
+      _hostFactories.remove(key);
+    } else {
+      _hostFactories[key] = factory;
+    }
     return this;
   }
 
-  /// Looks up the factory to use for the provided host.
-  SignatureParametersFactory? _factoryForHost(String host) {
-    return _hostFactories[host] ?? _defaultFactory;
+  /// Gets the factory to use for a request.
+  ///
+  /// @param uri is the URI of the request
+  /// @return the factory for the host of the URI, the default factory, or null if there is neither
+  SignatureParametersFactory? factoryFor(Uri uri) {
+    return _hostFactories[uri.host.toLowerCase()] ?? _defaultFactory;
   }
 
   /// Builds signature parameters for the supplied URI if a factory is configured.
+  ///
+  /// @param uri is the URI of the request
+  /// @param context is the request to be signed
+  /// @return the signature parameters, or null if the request is not to be signed
+  /// @throws RequiredBodyDigestException if a body digest configured as required cannot be made
   SignatureParameters? buildParametersFor(
       Uri uri, ApproovSigningContext context) {
-    final factory = _factoryForHost(uri.host);
+    final factory = factoryFor(uri);
     if (factory == null) return null;
     return factory.build(context);
+  }
+
+  /// Gets the algorithms to sign a request with. This is the algorithm of the parameters if they have one,
+  /// otherwise the algorithms of the factory for the request.
+  ///
+  /// @param uri is the URI of the request
+  /// @param params is the signature parameters built for the request
+  /// @return the algorithm identifiers, in the order the signatures are added to the request
+  /// @throws StateError if the factory has no algorithm enabled
+  List<String> algsFor(Uri uri, SignatureParameters params) {
+    final alg = params.algorithmIdentifier;
+    if (alg != null) return <String>[alg];
+    return factoryFor(uri)?.getAlgs() ?? <String>[algES256];
+  }
+}
+
+/// Converts an ASN.1 DER encoded ECDSA P-256 signature, as the SDK returns the install message signature, to
+/// the raw 64 byte r||s form that ecdsa-p256-sha256 requires. Only the canonical DER encoding is accepted: a
+/// SEQUENCE with a short form length of exactly two minimal positive INTEGERs, each at most 32 bytes after
+/// any sign byte, and nothing after the SEQUENCE.
+///
+/// @param der is the DER encoded signature
+/// @return the raw r||s signature, or null if der is not a canonical DER ES256 signature
+Uint8List? es256DerToRaw(Uint8List der) {
+  // the SEQUENCE header, where the content is never longer than 70 bytes so only the short form is minimal
+  if ((der.length < 2) ||
+      (der[0] != 0x30) ||
+      (der[1] >= 0x80) ||
+      (der[1] != der.length - 2)) {
+    return null;
+  }
+  final raw = Uint8List(64);
+  var offset = 2;
+  for (var i = 0; i < 2; i++) {
+    // the INTEGER header, with a short form length of at least one byte
+    if ((offset + 2 > der.length) || (der[offset] != 0x02)) return null;
+    final length = der[offset + 1];
+    offset += 2;
+    if ((length == 0) || (length >= 0x80) || (offset + length > der.length)) {
+      return null;
+    }
+
+    // the value must be positive and minimal, so a leading zero byte is only present to clear the sign bit
+    var start = offset;
+    final end = offset + length;
+    if ((der[start] & 0x80) != 0) return null;
+    if (der[start] == 0) {
+      if ((length > 1) && ((der[start + 1] & 0x80) == 0)) return null;
+      if (length > 1) start++;
+    }
+    if (end - start > 32) return null;
+
+    // place the value right aligned in its 32 byte half
+    final half = i * 32;
+    raw.setRange(half + 32 - (end - start), half + 32, der, start);
+    offset = end;
+  }
+  if (offset != der.length) return null;
+  return raw;
+}
+
+/// The level to log a missing signature line at.
+enum ApproovMissingSignatureLogLevel { debug, warning, error }
+
+/// A missing signature line to log, with the level to log it at.
+class ApproovMissingSignatureLogLine {
+  /// Creates a log line.
+  ///
+  /// @param level is the level to log the line at
+  /// @param message is the text to log
+  const ApproovMissingSignatureLogLine(this.level, this.message);
+
+  final ApproovMissingSignatureLogLevel level;
+  final String message;
+}
+
+/// Decides how to log a signature that cannot be produced. Each kind is logged at a visible level once per
+/// isolate, and at debug level after that: a missing install signature and a missing account signature as a
+/// warning, and a request sent unsigned because no signature was produced as an error. This class does not
+/// log anything itself.
+class ApproovMissingSignatureLog {
+  // true once a missing install signature, a missing account signature, and a request left unsigned for want
+  // of any signature have been logged at a visible level
+  static bool _installMissingLogged = false;
+  static bool _accountMissingLogged = false;
+  static bool _unsignedLogged = false;
+
+  /// Gets the lines to log for the signatures of a request that could not be produced.
+  ///
+  /// @param missing is the reason each signature is missing, keyed by signature identifier in signing order
+  /// @param signed is true if at least one signature was produced, so the request is signed
+  /// @return the lines to log, which is empty if nothing is to be logged
+  static List<ApproovMissingSignatureLogLine> linesFor(
+      Map<String, String> missing,
+      {required bool signed}) {
+    // no signature at all leaves the request unsigned, logged as one line with every reason
+    if (!signed) {
+      final line = StringBuffer(
+          'Message signing: no signature produced, proceeding unsigned');
+      missing.forEach((sigId, reason) {
+        line.write(': $sigId signature $reason');
+      });
+      final level = _unsignedLogged
+          ? ApproovMissingSignatureLogLevel.debug
+          : ApproovMissingSignatureLogLevel.error;
+      _unsignedLogged = true;
+      return <ApproovMissingSignatureLogLine>[
+        ApproovMissingSignatureLogLine(level, line.toString())
+      ];
+    }
+
+    // each signature that is missing from a signed request is logged on its own line
+    final lines = <ApproovMissingSignatureLogLine>[];
+    missing.forEach((sigId, reason) {
+      final message =
+          'Message signing: $sigId signature $reason, signed without it';
+      final bool logged;
+      if (sigId == ApproovMessageSigning.sigIdInstall) {
+        logged = _installMissingLogged;
+        _installMissingLogged = true;
+      } else {
+        logged = _accountMissingLogged;
+        _accountMissingLogged = true;
+      }
+      lines.add(ApproovMissingSignatureLogLine(
+          logged
+              ? ApproovMissingSignatureLogLevel.debug
+              : ApproovMissingSignatureLogLevel.warning,
+          message));
+    });
+    return lines;
+  }
+
+  /// Clears the once per isolate flags, so that the next missing signature is logged at a visible level
+  /// again. This is for tests only.
+  static void resetForTesting() {
+    _installMissingLogged = false;
+    _accountMissingLogged = false;
+    _unsignedLogged = false;
   }
 }
