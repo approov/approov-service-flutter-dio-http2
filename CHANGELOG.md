@@ -10,7 +10,7 @@ Entries marked **Breaking** need a source change. See [Upgrading from 3.5.x](REA
 
 ### Added
 - `ApproovServiceMutator.CLOSE_FAILURE`, the default, and `ApproovServiceMutator.ALWAYS_PROCEED`, which never fails a request because of its token fetch. See [what happens by default](ADVANCED.md#what-happens-by-default).
-- `ApproovDefaultMessageSigning.combined([decisions])` gives a signer that adds the install and the account signature. Install it with `setServiceMutator`. See [message signing](ADVANCED.md#message-signing).
+- `ApproovDefaultMessageSigning`, the message signing service mutator. Its constructor gives a signer with no factory, and `ApproovDefaultMessageSigning.combined([decisions])` gives a signer that adds the install and the account signature. Install it with `setServiceMutator`. See [message signing](ADVANCED.md#message-signing).
 - `SignatureParametersFactory.setUseInstallAndAccountMessageSigning()`, `getAlgs()`, `setAddApproovTraceIDHeader(bool)` and `generateCombinedFactory()`.
 - `RequiredBodyDigestException` and `UnsupportedSignatureAlgorithmException`, the only signing failures that fail a request. The request fails with an `ApproovException` whose new `error` field holds one of them.
 - `ApproovService.getServerAdjustedCurrentTimeMS()`, the current time corrected to the clock of the Approov servers. Signatures take `created` and `expires` from it. It throws `ApproovException` before `initialize` and in bypass mode, as `fetchToken` does.
@@ -35,6 +35,7 @@ Entries marked **Breaking** need a source change. See [Upgrading from 3.5.x](REA
 - The default logging level is now `INFO` (was `WARNING`).
 - Each `initialize` that is not ignored resets the configuration to its defaults: headers, prefix, binding, substitutions, exclusions, the mutator, message signing and the last ARC. The logging level is kept. Configure after `initialize`.
 - An invalid exclusion pattern is logged as an error.
+- The default signing factories cover the trace ID header when the request carries it.
 - A pinned HTTP/2 connection is not reused after the pins change. New requests open a connection with the new pins.
 - A listed host with no pins and no managed trust roots logs one warning, as its connections use the OS trust.
 - Secure strings are substituted only over `https`, with token fetch status `SUCCESS` or `UNPROTECTED_URL`.

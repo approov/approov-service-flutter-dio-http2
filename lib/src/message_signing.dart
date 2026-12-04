@@ -463,6 +463,7 @@ class SignatureParametersFactory {
         .setAddCreated(true)
         .setExpiresLifetime(15)
         .setAddApproovTokenHeader(true)
+        .setAddApproovTraceIDHeader(true)
         .addOptionalHeaders(const [
       'authorization',
       'content-length',

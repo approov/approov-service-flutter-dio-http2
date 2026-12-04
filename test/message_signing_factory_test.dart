@@ -137,10 +137,17 @@ void main() {
               .build(context)));
     });
 
-    test('the trace ID header is not covered by default', () {
-      final params = SignatureParametersFactory.generateCombinedFactory()
-          .build(_context(traceIDHeaderName: 'approov-traceid'));
-      expect(_components(params), isNot(contains('approov-traceid')));
+    // spec 3.3: the default covered components include the trace header when present
+    test('the trace ID header is covered by default when present', () {
+      for (final factory in [
+        SignatureParametersFactory.generateDefaultFactory(),
+        SignatureParametersFactory.generateCombinedFactory(),
+      ]) {
+        final params =
+            factory.build(_context(traceIDHeaderName: 'approov-traceid'));
+        expect(_components(params).sublist(0, 4),
+            ['@method', '@target-uri', 'approov-token', 'approov-traceid']);
+      }
     });
   });
 

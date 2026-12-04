@@ -168,8 +168,8 @@ void main() {
     expect(header(prepared, 'Signature'),
         'install=:${base64Encode(rawSignature)}:, account=:${base64Encode(accountSignature)}:');
     final input = header(prepared, 'Signature-Input')!;
-    expect(input, startsWith('install=("@method" "@target-uri" "approov-token")'));
-    expect(input, contains(', account=("@method" "@target-uri" "approov-token")'));
+    expect(input, startsWith('install=("@method" "@target-uri" "approov-token" "approov-traceid")'));
+    expect(input, contains(', account=("@method" "@target-uri" "approov-token" "approov-traceid")'));
     expect(input, contains('alg="ecdsa-p256-sha256"'));
     expect(input, contains('alg="hmac-sha256"'));
     expect(input, contains('created=1700000000;expires=1700000015'));

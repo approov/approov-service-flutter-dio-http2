@@ -1185,10 +1185,8 @@ class _FakeCertificate implements X509Certificate {
   @override
   String get issuer => 'CN=Test Issuer';
 
-  @override
   DateTime get notAfter => DateTime.utc(2030);
 
-  @override
   DateTime get notBefore => DateTime.utc(2020);
 
   @override

@@ -415,6 +415,7 @@ The message signing service mutator. See [message signing](ADVANCED.md#message-s
 
 | Member | Meaning |
 | :--- | :--- |
+| `ApproovDefaultMessageSigning()` | a new signer with no factory, which signs nothing until you set a factory. It makes the `CLOSE_FAILURE` decisions. For the install signature only, call `setDefaultFactory(SignatureParametersFactory.generateDefaultFactory())` |
 | `static ApproovDefaultMessageSigning combined([ApproovServiceMutator? decisions])` | a new signer that adds the install and the account signature, with the factory `generateDefaultFactory().setUseInstallAndAccountMessageSigning()`. It makes the decisions of `decisions`, or of `CLOSE_FAILURE` if you give none |
 | `setDefaultFactory(SignatureParametersFactory? factory)` | the factory for each host that has no factory of its own. `null` signs nothing for such hosts |
 | `putHostFactory(String host, SignatureParametersFactory? factory)` | the factory for one host, matched without regard to case. `null` removes it |
@@ -437,7 +438,7 @@ Builds the signature parameters for each request. Each setter returns the factor
 | `setAddCreated(bool addCreated)` | add `created` |
 | `setExpiresLifetime(int seconds)` | add `expires` this many seconds after `created`. `0` leaves it out |
 | `setAddApproovTokenHeader(bool add)` | cover the token header |
-| `setAddApproovTraceIDHeader(bool add)` | cover the trace ID header when the request has it. Off by default |
+| `setAddApproovTraceIDHeader(bool add)` | cover the trace ID header when the request has it. Off for a new `SignatureParametersFactory()`, on in `generateDefaultFactory()` and `generateCombinedFactory()` |
 | `addOptionalHeaders(List<String> headers)` | cover these headers when the request has them |
 | `setDebugMode(bool debugMode)` | add a `Signature-Base-Digest` header, to help you debug a verifier |
 

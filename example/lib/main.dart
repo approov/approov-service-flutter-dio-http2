@@ -114,10 +114,12 @@ class _ShapesTestAppState extends State<ShapesTestApp> {
 
   Future<void> _initializeApproov(_ShapesConfig config) async {
     if (_initialized) return;
-    ApproovService.setLoggingLevel(ApproovLogLevel.TRACE);
-    ApproovService.setApproovHeader('Approov-Token', '');
-    ApproovService.setApproovTraceIDHeader('Approov-TraceID');
+    // the logging level can be set at any time, but the other configuration is made after initialize, which
+    // resets it to its defaults
+    ApproovService.setLoggingLevel(ApproovLogLevel.DEBUG);
     await ApproovService.initialize(config.approovConfig, 'dio-http2-shapes');
+    ApproovService.setTokenHeader('Approov-Token', '');
+    ApproovService.setTraceIDHeader('Approov-TraceID');
     if (config.devKey.isNotEmpty) {
       await ApproovService.setDevKey(config.devKey);
     }
@@ -127,8 +129,8 @@ class _ShapesTestAppState extends State<ShapesTestApp> {
   void _resetApproovRequestConfig() {
     ApproovService.disableMessageSigning();
     ApproovService.setServiceMutator(null);
-    ApproovService.setApproovHeader('Approov-Token', '');
-    ApproovService.setApproovTraceIDHeader('Approov-TraceID');
+    ApproovService.setTokenHeader('Approov-Token', '');
+    ApproovService.setTraceIDHeader('Approov-TraceID');
     ApproovService.setBindingHeader('');
   }
 
@@ -299,8 +301,8 @@ class _ShapesTestAppState extends State<ShapesTestApp> {
     const customHeader = 'X-Custom-Client-Header';
     const customValue = 'custom-client-value';
     final recorder = _HeaderRecordingMutator();
-    ApproovService.setApproovHeader(tokenHeader, 'Bearer ');
-    ApproovService.setApproovTraceIDHeader(traceHeader);
+    ApproovService.setTokenHeader(tokenHeader, 'Bearer ');
+    ApproovService.setTraceIDHeader(traceHeader);
     ApproovService.setBindingHeader(bindingHeader);
     ApproovService.setServiceMutator(recorder);
 

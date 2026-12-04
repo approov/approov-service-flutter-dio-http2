@@ -118,7 +118,7 @@ A factory produces one of these:
 * `setUseAccountMessageSigning()`: the account signature only. A new `SignatureParametersFactory()` starts in this state.
 * `setUseInstallAndAccountMessageSigning()`: both, as members of the same `Signature` and `Signature-Input` headers, over the same covered components.
 
-The default factories do not cover the trace ID header. To cover it, call `setAddApproovTraceIDHeader(true)` on the factory.
+The default factories cover the trace ID header when the request carries it. To leave it out, call `setAddApproovTraceIDHeader(false)` on the factory.
 
 ### enableMessageSigning
 
@@ -155,7 +155,6 @@ The package signs the request as it is sent: without the fragment, without an ex
 
 ### Differences from the OkHttp package
 
-* The default factories do not cover the trace ID header. The OkHttp default factory covers it.
 * The missing signature logs are once per isolate, not once per process.
 * `getInstallMessageSignature` returns the raw 64-byte `r||s` signature in base64. The OkHttp package returns DER.
 

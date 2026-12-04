@@ -223,6 +223,12 @@ class ApproovService {
   static const int _maxTraceLogValueLength = 1200;
   static const int _maxTraceLogStringLength = 256;
 
+  // describes a decoding error without its input: FormatException.toString() quotes the input, which here is a
+  // signature that must never be logged
+  static String _decodeError(Object err) {
+    return (err is FormatException) ? err.message : err.runtimeType.toString();
+  }
+
   static bool _isSensitiveLogField(String? key) {
     if (key == null) return false;
     final lowerKey = key.toLowerCase();
@@ -240,6 +246,7 @@ class ApproovService {
       "measurementconfig",
       "loggabletoken",
       "traceid",
+      "attrs",
     ];
     for (final field in sensitiveFields) {
       if (lowerKey.contains(field)) return true;
@@ -1048,7 +1055,14 @@ class ApproovService {
       final Map<String, dynamic> waitArgs = <String, dynamic>{
         "transactionID": transactionID,
       };
-      final results = await _invokeBgMethod('waitForFetchValue', waitArgs);
+      // a failed wait throws the Approov exception type, never the platform exception, and frees the transaction
+      final dynamic results;
+      try {
+        results = await _invokeBgMethod('waitForFetchValue', waitArgs);
+      } catch (err) {
+        _platformTransactions.remove(transactionID);
+        throw ApproovException('$err');
+      }
       completer.complete(results);
       _platformTransactions.remove(transactionID);
     }
@@ -1255,7 +1269,7 @@ class ApproovService {
     try {
       raw = es256DerToRaw(base64Decode(signature));
     } catch (err) {
-      throw ApproovException("getInstallMessageSignature: not base64: $err");
+      throw ApproovException("getInstallMessageSignature: invalid signature: ${_decodeError(err)}");
     }
     if (raw == null) {
       throw ApproovException("getInstallMessageSignature: not an ASN.1 DER ES256 signature");
@@ -1400,7 +1414,14 @@ class ApproovService {
       final Map<String, dynamic> waitArgs = <String, dynamic>{
         "transactionID": transactionID,
       };
-      final results = await _invokeBgMethod('waitForFetchValue', waitArgs);
+      // a failed wait throws the Approov exception type, never the platform exception, and frees the transaction
+      final dynamic results;
+      try {
+        results = await _invokeBgMethod('waitForFetchValue', waitArgs);
+      } catch (err) {
+        _platformTransactions.remove(transactionID);
+        throw ApproovException('$err');
+      }
       completer.complete(results);
       _platformTransactions.remove(transactionID);
     }
@@ -1471,7 +1492,14 @@ class ApproovService {
       final Map<String, dynamic> waitArgs = <String, dynamic>{
         "transactionID": transactionID,
       };
-      final results = await _invokeBgMethod('waitForFetchValue', waitArgs);
+      // a failed wait throws the Approov exception type, never the platform exception, and frees the transaction
+      final dynamic results;
+      try {
+        results = await _invokeBgMethod('waitForFetchValue', waitArgs);
+      } catch (err) {
+        _platformTransactions.remove(transactionID);
+        throw ApproovException('$err');
+      }
       completer.complete(results);
       _platformTransactions.remove(transactionID);
     }
@@ -1574,7 +1602,14 @@ class ApproovService {
         final Map<String, dynamic> waitArgs = <String, dynamic>{
           "transactionID": transactionID,
         };
-        final results = await _invokeBgMethod('waitForFetchValue', waitArgs);
+        // a failed wait throws the Approov exception type, never the platform exception, and frees the transaction
+        final dynamic results;
+        try {
+          results = await _invokeBgMethod('waitForFetchValue', waitArgs);
+        } catch (err) {
+          _platformTransactions.remove(transactionID);
+          throw ApproovException('$err');
+        }
         completer.complete(results);
         _platformTransactions.remove(transactionID);
       }
@@ -1647,7 +1682,14 @@ class ApproovService {
         final Map<String, dynamic> waitArgs = <String, dynamic>{
           "transactionID": transactionID,
         };
-        final results = await _invokeBgMethod('waitForFetchValue', waitArgs);
+        // a failed wait throws the Approov exception type, never the platform exception, and frees the transaction
+        final dynamic results;
+        try {
+          results = await _invokeBgMethod('waitForFetchValue', waitArgs);
+        } catch (err) {
+          _platformTransactions.remove(transactionID);
+          throw ApproovException('$err');
+        }
         completer.complete(results);
         _platformTransactions.remove(transactionID);
       }
@@ -1830,7 +1872,14 @@ class ApproovService {
         final Map<String, dynamic> waitArgs = <String, dynamic>{
           "transactionID": transactionID,
         };
-        final results = await _invokeBgMethod('waitForFetchValue', waitArgs);
+        // a failed wait throws the Approov exception type, never the platform exception, and frees the transaction
+        final dynamic results;
+        try {
+          results = await _invokeBgMethod('waitForFetchValue', waitArgs);
+        } catch (err) {
+          _platformTransactions.remove(transactionID);
+          throw ApproovException('$err');
+        }
         completer.complete(results);
         _platformTransactions.remove(transactionID);
       }
@@ -2241,7 +2290,7 @@ class ApproovService {
     try {
       der = base64Decode(signature);
     } catch (err) {
-      missing[sigId] = "not base64: $err";
+      missing[sigId] = "not base64: ${_decodeError(err)}";
       return null;
     }
 
@@ -2273,7 +2322,7 @@ class ApproovService {
     try {
       return base64Decode(signature);
     } catch (err) {
-      missing[sigId] = "not base64: $err";
+      missing[sigId] = "not base64: ${_decodeError(err)}";
       return null;
     }
   }

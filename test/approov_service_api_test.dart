@@ -38,6 +38,8 @@ void main() {
           return null;
         case 'getMessageSignature':
           return 'mock-signature';
+        case 'getInstallMessageSignature':
+          return 'not*base64*secret';
         default:
           fail('Unexpected foreground method ${call.method}');
       }
@@ -263,6 +265,15 @@ void main() {
     ApproovService.setTokenHeader('Authorization', 'Bearer ');
     await ApproovService.initialize('');
     expect(ApproovService.getTokenHeader(), 'Authorization');
+  });
+
+  // spec 5.10: no line carries a message signature, and FormatException.toString() quotes its input
+  test('a malformed install signature is not quoted in the exception', () async {
+    await ApproovService.initialize('config');
+    await expectLater(
+        ApproovService.getInstallMessageSignature('msg'),
+        throwsA(isA<ApproovException>().having(
+            (e) => e.cause, 'cause', isNot(contains('not*base64*secret')))));
   });
 
   test('getMessageSignature still works while deprecated', () async {
