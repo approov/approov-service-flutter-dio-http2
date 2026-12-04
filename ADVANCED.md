@@ -49,7 +49,7 @@ ApproovService.setServiceMutator(ApproovServiceMutator.ALWAYS_PROCEED);
 | `UNKNOWN_URL` | proceeds unchanged | same |
 | `NO_APPROOV_SERVICE` | proceeds with an empty token header (or the status), any trace header and no secure strings | same |
 | `NO_NETWORK`, `POOR_NETWORK`, `MITM_DETECTED` | fails with `ApproovNetworkException`, which your app can retry. With `setUseApproovStatusIfNoToken(true)` it proceeds with the status in the token header | proceeds with an empty token header (or the status), any trace header and no secure strings |
-| `BAD_URL`, the status for a URL that is not `https` | fails with `ApproovException` | proceeds unchanged, with no Approov header, secure string or signature |
+| `BAD_URL`, the status for a URL that is not `https` | fails with `ApproovException` | proceeds with an empty token header (or the status), any trace header and no secure strings |
 | any other status, such as `REJECTED` or `INTERNAL_ERROR` | fails with `ApproovException` | proceeds with an empty token header (or the status), any trace header and no secure strings |
 
 This table applies to your API domains only. A failed token fetch for any other host sends the request unchanged under both standard mutators.
@@ -87,7 +87,7 @@ ApproovService.setServiceMutator(
 
 Installing another mutator, `setServiceMutator(null)` or a successful `initialize` removes the signer. So install it after each `initialize`.
 
-The package signs a request only when its token fetch status is `SUCCESS` and the token is not empty. A request can go ahead after a failed token fetch, with an empty token or the status in the token header. The package does not sign it and does not log a missing signature. A backend cannot check a signature without a valid token. A request with no token header, such as an `UNPROTECTED_URL` request, is not signed.
+The package signs each request that carries the token header. A request can go ahead after a failed token fetch, with an empty token or the status in the token header. The package signs that request too, so that your backend can verify that the status came from a genuine installation. A request with no token header, such as an `UNPROTECTED_URL` request, is not signed.
 
 Your backend can check the install signature only if the Approov token carries the install public key. Turn that on for your account with `approov policy -setInstallPubKey on`. See [installation message signing](https://docs.approov.io/operations/message-signing/installation/) and [account message signing](https://docs.approov.io/operations/message-signing/account/).
 
@@ -157,7 +157,6 @@ The package signs the request as it is sent: without the fragment, without an ex
 
 * The default factories do not cover the trace ID header. The OkHttp default factory covers it.
 * The missing signature logs are once per isolate, not once per process.
-* Only a request with a valid token is signed. The OkHttp package also signs a request whose token header is empty or holds the status.
 * `getInstallMessageSignature` returns the raw 64-byte `r||s` signature in base64. The OkHttp package returns DER.
 
 ## Header names
@@ -215,7 +214,7 @@ The rules:
 
 * The package substitutes only over `https`, and only when the token fetch status is `SUCCESS` or `UNPROTECTED_URL`.
 * If the secure string fetch fails, the status name replaces the key, after any prefix, for example `X-Api-Key: REJECTED`. The request goes ahead.
-* `UNKNOWN_KEY` means that no secure string has that key. The package then leaves the value as your app wrote it.
+* `UNKNOWN_KEY` means that no secure string has that key, or that the value cannot be decrypted. The status name replaces the key, as for any other failure.
 * The package substitutes query parameters only for your API domains, and never on a redirect. It changes only the value of the parameter. The rest of the query stays as you wrote it.
 * Header names match without regard to case. A header cannot be both a binding header and a substitution header. The second call throws `ArgumentError`.
 

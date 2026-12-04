@@ -187,7 +187,7 @@ void main() {
   List<String> visibleSigningLogs() =>
       signingLogs().where((line) => !line.startsWith('debug: ')).toList();
 
-  test('combined with ALWAYS_PROCEED does not sign a failed token fetch',
+  test('combined with ALWAYS_PROCEED signs a failed token fetch',
       () async {
     platform.tokenFor = (url) => {'TokenFetchStatus': 'NO_NETWORK'};
     ApproovService.setServiceMutator(
@@ -195,14 +195,13 @@ void main() {
     final prepared = await ApproovService.prepareTransportRequest(
         transportRequest('https://api.example.com/p'));
     expect(header(prepared, 'Approov-Token'), '');
-    expect(header(prepared, 'Signature'), isNull);
-    expect(header(prepared, 'Signature-Input'), isNull);
-    expect(header(prepared, 'Content-Digest'), isNull);
-    expect(signing.events, isEmpty);
+    // spec 3.4: the token header as sent, empty or a status, is covered so the backend can trust the status
+    expect(header(prepared, 'Signature'), isNotNull);
+    expect(header(prepared, 'Signature-Input'), contains('"approov-token"'));
     expect(visibleSigningLogs(), isEmpty);
   });
 
-  test('a status in the token header is not signed', () async {
+  test('a status in the token header is signed', () async {
     platform.tokenFor = (url) => {'TokenFetchStatus': 'NO_NETWORK'};
     ApproovService.setUseApproovStatusIfNoToken(true);
     ApproovService.setServiceMutator(
@@ -210,43 +209,43 @@ void main() {
     final prepared = await ApproovService.prepareTransportRequest(
         transportRequest('https://api.example.com/p'));
     expect(header(prepared, 'Approov-Token'), 'NO_NETWORK');
-    expect(header(prepared, 'Signature'), isNull);
-    expect(signing.events, isEmpty);
+    expect(header(prepared, 'Signature'), isNotNull);
+    expect(header(prepared, 'Signature-Input'), contains('"approov-token"'));
     expect(visibleSigningLogs(), isEmpty);
   });
 
-  test('NO_APPROOV_SERVICE with an empty token is not signed', () async {
+  test('NO_APPROOV_SERVICE with an empty token is signed', () async {
     platform.tokenFor = (url) =>
         {'TokenFetchStatus': 'NO_APPROOV_SERVICE', 'Token': '', 'TraceID': ''};
     ApproovService.setServiceMutator(ApproovDefaultMessageSigning.combined());
     final prepared = await ApproovService.prepareTransportRequest(
         transportRequest('https://api.example.com/p'));
     expect(header(prepared, 'Approov-Token'), '');
-    expect(header(prepared, 'Signature'), isNull);
-    expect(signing.events, isEmpty);
+    expect(header(prepared, 'Signature'), isNotNull);
+    expect(header(prepared, 'Signature-Input'), contains('"approov-token"'));
     expect(visibleSigningLogs(), isEmpty);
   });
 
-  test('SUCCESS with an empty token is not signed', () async {
+  test('SUCCESS with an empty token is signed', () async {
     platform.tokenFor = (url) => {'TokenFetchStatus': 'SUCCESS', 'Token': ''};
     ApproovService.setServiceMutator(ApproovDefaultMessageSigning.combined());
     final prepared = await ApproovService.prepareTransportRequest(
         transportRequest('https://api.example.com/p'));
     expect(header(prepared, 'Approov-Token'), '');
-    expect(header(prepared, 'Signature'), isNull);
-    expect(signing.events, isEmpty);
+    expect(header(prepared, 'Signature'), isNotNull);
+    expect(header(prepared, 'Signature-Input'), contains('"approov-token"'));
     expect(visibleSigningLogs(), isEmpty);
   });
 
-  test('enableMessageSigning does not sign a failed token fetch', () async {
+  test('enableMessageSigning signs a failed token fetch', () async {
     platform.tokenFor = (url) => {'TokenFetchStatus': 'NO_NETWORK'};
     ApproovService.setServiceMutator(ApproovServiceMutator.ALWAYS_PROCEED);
     ApproovService.enableMessageSigning();
     final prepared = await ApproovService.prepareTransportRequest(
         transportRequest('https://api.example.com/p'));
     expect(header(prepared, 'Approov-Token'), '');
-    expect(header(prepared, 'Signature'), isNull);
-    expect(signing.events, isEmpty);
+    expect(header(prepared, 'Signature'), isNotNull);
+    expect(header(prepared, 'Signature-Input'), contains('"approov-token"'));
     expect(visibleSigningLogs(), isEmpty);
   });
 

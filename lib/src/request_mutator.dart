@@ -370,8 +370,9 @@ class ApproovServiceMutator {
 
   /// Decisions that never abort a request. Every token fetch status except `UNKNOWN_URL` and `UNPROTECTED_URL`
   /// proceeds with the token header (holding the token on `SUCCESS`, otherwise an empty token or the status) and
-  /// any trace header, but a request that is not https, such as one with `BAD_URL`, proceeds untouched. A secure
-  /// string is only substituted on `SUCCESS`, any other status being written in place of the placeholder.
+  /// any trace header to an Approov API domain. A request that is not https, such as one with `BAD_URL`, gets no
+  /// secure string. A secure string is only substituted on `SUCCESS`, any other status being written in place of
+  /// the placeholder.
   static final ApproovServiceMutator ALWAYS_PROCEED = _AlwaysProceedMutator();
 
   /// The decisions in force until the app installs its own mutator, which are reinstated by
@@ -526,7 +527,8 @@ class ApproovServiceMutator {
   /// and `UNPROTECTED_URL` over https. True on `SUCCESS` adds the token and trace headers, true on a failure status
   /// adds the token header with an empty token or the status and any trace header, and `UNKNOWN_URL` or
   /// `UNPROTECTED_URL` add nothing whatever this returns. True on `BAD_URL`, or for any request that is not https,
-  /// sends the request untouched. Note that for a failure on a host that is not an Approov API domain (not in the
+  /// adds the token header with an empty token or the status and any trace header, and no secure string. Note that
+  /// for a failure on a host that is not an Approov API domain (not in the
   /// SDK pin set) the request is sent untouched whatever this returns, unless an overriding implementation throws
   /// its own exception.
   ///
@@ -565,8 +567,7 @@ class ApproovServiceMutator {
 
   /// Handles secure string substitution result for a header. This is only called for a request to a
   /// token-protected or secrets-only API over https. If the request proceeds without a secure string then the
-  /// fetch status name replaces the placeholder after any required prefix, except for `UNKNOWN_KEY` where the
-  /// value is left as the app wrote it.
+  /// fetch status name replaces the placeholder after any required prefix, `UNKNOWN_KEY` included.
   ///
   /// Default behavior returns true only for `SUCCESS` and never throws.
   ///
@@ -581,8 +582,8 @@ class ApproovServiceMutator {
 
   /// Handles secure string substitution result for a query parameter. This is only called for a request to a
   /// token-protected or secrets-only API over https, and never for the query of a redirect target. If the request
-  /// proceeds without a secure string then the fetch status name replaces the placeholder, except for
-  /// `UNKNOWN_KEY` where the value is left as the app wrote it.
+  /// proceeds without a secure string then the fetch status name replaces the placeholder, `UNKNOWN_KEY`
+  /// included.
   ///
   /// Default behavior returns true only for `SUCCESS` and never throws.
   ///

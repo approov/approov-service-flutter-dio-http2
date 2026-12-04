@@ -285,7 +285,10 @@ void main() {
       await expectLater(
           ApproovService.prepareTransportRequest(
               transportRequest('https://other.example.com/p')),
-          throwsA(same(abort)));
+          throwsA(isA<ApproovException>()
+              .having((e) => e.cause, 'cause',
+                  contains('handleInterceptorFetchTokenResult'))
+              .having((e) => e.error, 'error', same(abort))));
     });
 
     test('pin set hosts are matched regardless of case and a trailing dot',
@@ -317,7 +320,7 @@ void main() {
       expect(header(prepared, 'Approov-Token'), '');
     });
 
-    test('a BAD_URL request that proceeds is sent as the app wrote it',
+    test('a BAD_URL request that proceeds keeps its placeholders and reports the status',
         () async {
       ApproovService.setServiceMutator(ApproovServiceMutator.ALWAYS_PROCEED);
       ApproovService.addSubstitutionQueryParam('api_key');
@@ -337,7 +340,15 @@ void main() {
         final prepared = await ApproovService.prepareTransportRequest(
             transportRequest(url, headers: appHeaders));
         expect(prepared.uri.toString(), url, reason: 'status $useStatus');
-        expect(prepared.headers, appHeaders, reason: 'status $useStatus');
+        // spec 1.3, 6.4: a listed host gets the token header (empty, or the status) and the trace header
+        expect(
+            prepared.headers,
+            {
+              ...appHeaders,
+              'Approov-Token': [useStatus ? 'BAD_URL' : ''],
+              'Approov-TraceID': ['t'],
+            },
+            reason: 'status $useStatus');
       }
       expect(platform.events, isNot(contains('secure:k1')));
     });
@@ -395,7 +406,7 @@ void main() {
       final httpPrepared = await ApproovService.prepareTransportRequest(
           transportRequest(httpUrl, headers: appHeaders));
       expect(httpPrepared.uri.toString(), httpUrl);
-      expect(httpPrepared.headers, appHeaders);
+      expect(httpPrepared.headers, {...appHeaders, 'Approov-Token': ['']});
       expect(lines(Level.warning), [
         'ApproovService: Secure string not substituted in header api-key: request is not https, placeholder left',
         'ApproovService: Secure string not substituted in query parameter api_key: request is not https, placeholder left',
@@ -407,7 +418,7 @@ void main() {
       final httpsPrepared = await ApproovService.prepareTransportRequest(
           transportRequest(httpsUrl, headers: appHeaders));
       expect(httpsPrepared.uri.toString(), httpsUrl);
-      expect(httpsPrepared.headers, appHeaders);
+      expect(httpsPrepared.headers, {...appHeaders, 'Approov-Token': ['']});
       expect(lines(Level.warning), [
         'ApproovService: Secure string not substituted in header api-key: token fetch status BAD_URL, placeholder left',
         'ApproovService: Secure string not substituted in query parameter api_key: token fetch status BAD_URL, placeholder left',
@@ -420,6 +431,30 @@ void main() {
         }
       }
       expect(platform.events, isNot(contains('secure:hkey')));
+    });
+
+    test('a BAD_URL request to an unlisted host logs each placeholder by name',
+        () async {
+      final logs = <LogEvent>[];
+      void listener(LogEvent event) => logs.add(event);
+      Logger.addLogListener(listener);
+      addTearDown(() => Logger.removeLogListener(listener));
+      ApproovService.addSubstitutionHeader('api-key', null);
+      platform.tokenFor = (url) => {'TokenFetchStatus': 'BAD_URL', 'Token': ''};
+      final appHeaders = {
+        'api-key': ['hkey'],
+      };
+      final prepared = await ApproovService.prepareTransportRequest(
+          transportRequest('http://other.example.com/p', headers: appHeaders));
+      expect(prepared.headers, appHeaders);
+      expect(
+          logs
+              .where((e) => e.level == Level.warning)
+              .map((e) => '${e.message}')
+              .toList(),
+          [
+            'ApproovService: Secure string not substituted in header api-key: request is not https, placeholder left',
+          ]);
     });
 
     test('the processed hook is not called for an untouched request',
@@ -456,18 +491,34 @@ void main() {
       await expectLater(
           ApproovService.prepareTransportRequest(
               transportRequest('https://api.example.com/p')),
-          throwsA(isA<ApproovException>().having((e) => e.cause, 'cause',
-              contains('handleInterceptorShouldProcessRequest'))));
+          throwsA(isA<ApproovException>()
+              .having((e) => e.cause, 'cause',
+                  contains('handleInterceptorShouldProcessRequest'))
+              .having((e) => e.error, 'error', isA<StateError>())));
     });
 
-    test('an app ApproovException passes unchanged', () async {
+    test('an app ApproovException is a hook failure with the original as error',
+        () async {
       final appException = ApproovNetworkException('app');
       ApproovService.setServiceMutator(
           RecordingMutator(throwOnShouldProcess: appException));
       await expectLater(
           ApproovService.prepareTransportRequest(
               transportRequest('https://api.example.com/p')),
-          throwsA(same(appException)));
+          throwsA(isA<ApproovException>()
+              .having((e) => e.cause, 'cause',
+                  contains('handleInterceptorShouldProcessRequest'))
+              .having((e) => e.error, 'error', same(appException))));
+    });
+
+    test('a standard CLOSE_FAILURE abort keeps its form', () async {
+      platform.tokenFor = (url) => {'TokenFetchStatus': 'REJECTED', 'Token': ''};
+      await expectLater(
+          ApproovService.prepareTransportRequest(
+              transportRequest('https://api.example.com/p')),
+          throwsA(isA<ApproovException>()
+              .having((e) => e.error, 'error', isNull)
+              .having((e) => e.cause, 'cause', contains('REJECTED'))));
     });
   });
 
@@ -488,7 +539,7 @@ void main() {
           await ApproovService.prepareTransportRequest(transportRequest(url));
       expect(platform.events.first, 'fetch:$url');
       expect(prepared.uri.toString(),
-          'https://api.example.com/p?a=s+e%26c&api_key=S%201&api_key=k2&api_key=REJECTED&z=1#f');
+          'https://api.example.com/p?a=s+e%26c&api_key=S%201&api_key=UNKNOWN_KEY&api_key=REJECTED&z=1#f');
       final mutations = prepared.mutations as ApproovRequestMutations;
       expect(mutations.substitutionQueryParamKeys, ['api_key']);
       expect(mutations.originalURL, url);
@@ -552,7 +603,7 @@ void main() {
       expect(header(prepared, 'Approov-Token'), isNull);
       expect(header(prepared, 'Api-Key'), 'Bearer S1');
       expect(header(prepared, 'X-Failed'), 'NO_NETWORK');
-      expect(header(prepared, 'X-Unknown'), 'k3');
+      expect(header(prepared, 'X-Unknown'), 'UNKNOWN_KEY');
     });
 
     test('a failed token fetch that proceeds gets no secure strings',

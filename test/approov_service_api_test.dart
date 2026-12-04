@@ -227,6 +227,44 @@ void main() {
     ApproovService.addSubstitutionHeader('X-Bind', null);
   });
 
+  // spec 5.7(b): each initialize that is not ignored resets the configuration to its defaults, except the logging level
+  for (final config in ['config', '']) {
+    test('initialize("$config") again resets the configuration', () async {
+      await ApproovService.initialize(config);
+      ApproovService.setTokenHeader('Authorization', 'Bearer ');
+      ApproovService.setTraceIDHeader(null);
+      ApproovService.setUseApproovStatusIfNoToken(true);
+      ApproovService.setBindingHeader('X-Bind');
+      ApproovService.addSubstitutionHeader('X-Key', null);
+      ApproovService.setServiceMutator(ApproovServiceMutator.ALWAYS_PROCEED);
+      ApproovService.setLoggingLevel(ApproovLogLevel.WARNING);
+      ApproovService.enableMessageSigning();
+
+      await ApproovService.initialize(config);
+
+      expect(ApproovService.isApproovServiceEnabled(), isTrue);
+      expect(ApproovService.getTokenHeader(), 'Approov-Token');
+      expect(ApproovService.getTokenPrefix(), '');
+      expect(ApproovService.getTraceIDHeader(), 'Approov-TraceID');
+      expect(ApproovService.getUseApproovStatusIfNoToken(), isFalse);
+      expect(ApproovService.getServiceMutator(),
+          same(ApproovServiceMutator.DEFAULT));
+      expect(ApproovService.messageSigningForTesting(), isNull);
+      expect(await ApproovService.getLastARC(), '');
+      // the logging level is kept
+      expect(ApproovService.getLoggingLevel(), ApproovLogLevel.WARNING);
+      // a binding header that was reset no longer blocks the same substitution header
+      ApproovService.addSubstitutionHeader('X-Bind', null);
+    });
+  }
+
+  test('an empty initialize after protection resets nothing', () async {
+    await ApproovService.initialize('config');
+    ApproovService.setTokenHeader('Authorization', 'Bearer ');
+    await ApproovService.initialize('');
+    expect(ApproovService.getTokenHeader(), 'Authorization');
+  });
+
   test('getMessageSignature still works while deprecated', () async {
     await ApproovService.initialize('config');
     // ignore: deprecated_member_use

@@ -384,20 +384,27 @@ class ApproovService {
     );
   }
 
-  /// Calls a hook of a service mutator. An ApproovException the hook throws passes through unchanged, while any
-  /// other exception is logged and converted to an ApproovException naming the hook.
+  /// Calls a hook of a service mutator. On the request path an ApproovException raised by a standard decision of
+  /// ApproovServiceMutator passes through unchanged, so that the CLOSE_FAILURE aborts keep their 3.5.x form, while
+  /// any other exception, an ApproovException of the app's own code included, is logged and converted to an
+  /// ApproovException naming the hook with the original as its error. A direct method hook maps a result to an
+  /// exception, so an ApproovException it throws passes through unchanged.
   ///
   /// @param hook is the name of the hook, for the log and the exception message
   /// @param mutator is the mutator to call
   /// @param call is the call into the mutator
+  /// @param requestPath is true for a hook called on the request path, false for a direct method hook
   /// @return the result of the hook
   /// @throws ApproovException if the hook throws
   static Future<T> _callMutator<T>(String hook, ApproovServiceMutator mutator,
-      FutureOr<T> Function(ApproovServiceMutator mutator) call) async {
+      FutureOr<T> Function(ApproovServiceMutator mutator) call,
+      {bool requestPath = true}) async {
+    var isStandard = false;
     try {
-      return await Future<T>.sync(() => call(mutator));
-    } on ApproovException {
-      rethrow;
+      return await runMutatorHook<T>(() => call(mutator), (standard) => isStandard = standard);
+    } on ApproovException catch (err) {
+      if (isStandard || !requestPath) rethrow;
+      throw _mutatorFailure(hook, err);
     } catch (err) {
       throw _mutatorFailure(hook, err);
     }
@@ -417,9 +424,9 @@ class ApproovService {
     var isStandard = false;
     try {
       return await runMutatorHook<T>(() => call(mutator), (standard) => isStandard = standard);
-    } on ApproovException {
+    } on ApproovException catch (err) {
       if (isStandard) return null;
-      rethrow;
+      throw _mutatorFailure(hook, err);
     } catch (err) {
       throw _mutatorFailure(hook, err);
     }
@@ -434,7 +441,7 @@ class ApproovService {
   static ApproovException _mutatorFailure(String hook, Object err) {
     final message = "ApproovServiceMutator.$hook failed: $err";
     Log.e("$TAG: $message");
-    return ApproovException(message);
+    return ApproovException(message, error: err);
   }
 
   /// Waits for any initialization and determines if Approov protection is enabled for a request. Before any
@@ -497,6 +504,24 @@ class ApproovService {
     }
   }
 
+  /// Resets the service layer configuration to its defaults, as each initialize that is not ignored does: the token
+  /// and trace headers and the token prefix, the use of the status when there is no token, the binding header, the
+  /// substitutions, the exclusions, the service mutator, message signing and its factories, and the last ARC. The
+  /// logging level is kept.
+  static void _resetConfiguration() {
+    _approovTokenHeader = APPROOV_HEADER;
+    _approovTokenPrefix = APPROOV_TOKEN_PREFIX;
+    _approovTraceIDHeader = APPROOV_TRACE_ID_HEADER;
+    _useApproovStatusIfNoToken = false;
+    _bindingHeader = null;
+    _substitutionHeaders = {};
+    _substitutionQueryParams = {};
+    _exclusionURLRegexs = {};
+    _serviceMutator = ApproovServiceMutator.DEFAULT;
+    _messageSigning = null;
+    _lastARC = "";
+  }
+
   /// Internal method to ensure that the Approov SDK has been initialized before any other methods are called.
   ///
   /// @throws ApproovException if the SDK has not been initialized
@@ -528,7 +553,8 @@ class ApproovService {
             Log.d("$TAG: $isolate initialization ignoring attempt with empty config after valid config");
             return;
           }
-          Log.d("$TAG: $isolate initialization ignoring attempt with empty config (already in bypass mode)");
+          _resetConfiguration();
+          Log.d("$TAG: $isolate initialization repeated in bypass mode, configuration reset");
           return;
         }
 
@@ -548,7 +574,7 @@ class ApproovService {
         _isApproovEnabled = false;
         _initialConfig = config;
         _isRootIsolate = isRootIsolate;
-        _serviceMutator = ApproovServiceMutator.DEFAULT; // Reset mutator
+        _resetConfiguration();
         Log.d("$TAG: $isolate initialization complete in bypass mode");
         return;
       }
@@ -569,7 +595,7 @@ class ApproovService {
           }
           _initialConfig = config;
           _isRootIsolate = isRootIsolate;
-          _serviceMutator = ApproovServiceMutator.DEFAULT; // Reset mutator
+          _resetConfiguration();
           Log.d("$TAG: $isolate re-initialization complete");
         } else {
           // Upgrade from bypass mode to protected mode
@@ -598,7 +624,7 @@ class ApproovService {
           _isApproovEnabled = true;
           _initialConfig = config;
           _isRootIsolate = isRootIsolate;
-          _serviceMutator = ApproovServiceMutator.DEFAULT; // Reset mutator
+          _resetConfiguration();
           Log.d("$TAG: $isolate upgrade initialization complete");
         }
       } else {
@@ -626,7 +652,7 @@ class ApproovService {
           _isApproovEnabled = true;
           _initialConfig = config;
           _isRootIsolate = isRootIsolate;
-          _serviceMutator = ApproovServiceMutator.DEFAULT; // Reset mutator
+          _resetConfiguration();
           Log.d("$TAG: $isolate initialization complete");
         } catch (err, stack) {
           Log.e("$TAG: $isolate initialization exception $err: $stack");
@@ -966,7 +992,7 @@ class ApproovService {
       _exclusionURLRegexs[urlRegex] = regExp;
       Log.d("$TAG: addExclusionURLRegex $urlRegex");
     } on FormatException catch (e) {
-      Log.d("$TAG: addExclusionURLRegex $urlRegex: ${e.message}");
+      Log.e("$TAG: addExclusionURLRegex $urlRegex: invalid pattern, not added: ${e.message}");
     }
   }
 
@@ -1043,7 +1069,8 @@ class ApproovService {
     }
 
     await _callMutator("handlePrecheckResult", _serviceMutator,
-        (mutator) => mutator.handlePrecheckResult(fetchResult));
+        (mutator) => mutator.handlePrecheckResult(fetchResult),
+        requestPath: false);
   }
 
   /// Gets the device ID used by Approov to identify the particular device that the SDK is running on. Note that
@@ -1139,7 +1166,8 @@ class ApproovService {
     Log.d("$TAG: $isolate fetchToken for ${loggableURL(url)}: ${fetchResult.loggableToken}");
 
     await _callMutator("handleFetchTokenResult", _serviceMutator,
-        (mutator) => mutator.handleFetchTokenResult(fetchResult));
+        (mutator) => mutator.handleFetchTokenResult(fetchResult),
+        requestPath: false);
     return fetchResult.token;
   }
 
@@ -1394,7 +1422,8 @@ class ApproovService {
     }
 
     await _callMutator("handleFetchSecureStringResult", _serviceMutator,
-        (mutator) => mutator.handleFetchSecureStringResult(fetchResult, type, key));
+        (mutator) => mutator.handleFetchSecureStringResult(fetchResult, type, key),
+        requestPath: false);
     return fetchResult.secureString;
   }
 
@@ -1464,7 +1493,8 @@ class ApproovService {
     }
 
     await _callMutator("handleFetchCustomJWTResult", _serviceMutator,
-        (mutator) => mutator.handleFetchCustomJWTResult(fetchResult));
+        (mutator) => mutator.handleFetchCustomJWTResult(fetchResult),
+        requestPath: false);
 
     // provide the custom JWT
     return fetchResult.token;
@@ -1736,14 +1766,14 @@ class ApproovService {
   }
 
   /// Gets the value written in place of a placeholder whose secure string fetch failed while the request continues,
-  /// which is the status name. SUCCESS has none, as it substitutes the secure string, and UNKNOWN_KEY has none
-  /// either, as the value is not a secure string key and is left as the app wrote it.
+  /// which is the status name. SUCCESS has none, as it substitutes the secure string. UNKNOWN_KEY is written like
+  /// any other status, so the backend sees that the value is not a secure string key.
   ///
   /// @param fetchResult is the secure string fetch result
-  /// @return the status to write in place of the placeholder, or null for SUCCESS and UNKNOWN_KEY
+  /// @return the status to write in place of the placeholder, or null for SUCCESS
   static String? _failureStatusValue(ApproovTokenFetchResult fetchResult) {
     final status = fetchResult.tokenFetchStatus;
-    if ((status == ApproovTokenFetchStatus.SUCCESS) || (status == ApproovTokenFetchStatus.UNKNOWN_KEY)) return null;
+    if (status == ApproovTokenFetchStatus.SUCCESS) return null;
     return status.name;
   }
 
@@ -1823,8 +1853,7 @@ class ApproovService {
 
   /// Substitutes secure strings into the values of the query parameters registered for substitution. Every
   /// occurrence of a parameter is looked up as its own key and only its value changes, so the rest of the query is
-  /// kept exactly as it is. A failed fetch writes the status name in place of the value, except for UNKNOWN_KEY
-  /// which leaves the value.
+  /// kept exactly as it is. A failed fetch writes the status name in place of the value, UNKNOWN_KEY included.
   ///
   /// @param uri is the request URI
   /// @param mutator is the mutator making the substitution decisions
@@ -1894,8 +1923,8 @@ class ApproovService {
   /// Adds Approov protection to a request, as its token fetch status allows: on a token-protected API (SUCCESS) the
   /// token and trace headers, the secure strings and any message signature; on a secrets-only API (UNPROTECTED_URL)
   /// the secure strings only; and on a failure status that the service mutator lets proceed, the token header with
-  /// an empty token or the status and any trace header. A failure for a host that is not an Approov API domain, and a
-  /// request that is not https or has the BAD_URL status, sends the request untouched.
+  /// an empty token or the status and any trace header. A failure for a host that is not an Approov API domain sends
+  /// the request untouched. A request that is not https or has the BAD_URL status never gets a secure string.
   ///
   /// @param request is the HttpClientRequest to which Approov is being added
   /// @param pendingBodyBytes holds any buffered body bytes available before the request is sent, or null for streaming
@@ -1939,6 +1968,15 @@ class ApproovService {
     final tokenProtected = (status == ApproovTokenFetchStatus.SUCCESS);
     final secretsOnly = (status == ApproovTokenFetchStatus.UNPROTECTED_URL);
     final failure = !tokenProtected && !secretsOnly && (status != ApproovTokenFetchStatus.UNKNOWN_URL);
+
+    // a request that is not https, or whose token fetch returned BAD_URL, never receives a secure string and each
+    // placeholder it carries is logged as a warning
+    final String? notProtectedChannel = (requestUri.scheme != "https")
+        ? "request is not https"
+        : ((status == ApproovTokenFetchStatus.BAD_URL) ? "token fetch status ${status.name}" : null);
+    if (notProtectedChannel != null) {
+      _logPlaceholdersLeft(request, notProtectedChannel, appQuery: replaceUri != null);
+    }
     if (failure && !await _isApproovApiHost(host)) {
       // a host that is not an Approov API domain is sent untouched, but the hook is still called so that an app's
       // own mutator may abort the request, while the standard decisions never do
@@ -1956,12 +1994,8 @@ class ApproovService {
       // a host not added to Approov has nothing added or substituted, whatever the mutator decided
       return;
     }
-    if ((status == ApproovTokenFetchStatus.BAD_URL) || (requestUri.scheme != "https")) {
-      // a request that is not https goes out as the app wrote it, with no Approov header, secure string or signature
-      Log.d("$TAG: Approov token fetch for $host: ${_describeStatus(fetchResult)}, proceeding untouched");
-      final reason = (requestUri.scheme != "https") ? "request is not https" : "token fetch status ${status.name}";
-      _logPlaceholdersLeft(request, reason, appQuery: replaceUri != null);
-      return;
+    if (notProtectedChannel != null) {
+      Log.d("$TAG: Approov token fetch for $host: ${_describeStatus(fetchResult)}, $notProtectedChannel");
     }
     if (failure && !proceedWithHeaders) {
       Log.d("$TAG: Approov token fetch for $host: ${status.name}, proceeding with no Approov header");
@@ -1969,8 +2003,9 @@ class ApproovService {
     }
 
     // add the token and trace headers on any request the mutator lets proceed with them, where after a failed fetch
-    // the token header holds an empty token or the status, and none on a secrets-only request
-    if (proceedWithHeaders && !secretsOnly) {
+    // the token header holds an empty token or the status, and none on a secrets-only request; a request that is
+    // not https is not a protected channel and is not secrets-only either
+    if (proceedWithHeaders && (!secretsOnly || (notProtectedChannel != null))) {
       final tokenHeader = _approovTokenHeader;
       final tokenPrefix = _approovTokenPrefix;
       final token = (fetchResult.token.isEmpty && fetchResult.useApproovStatusIfNoToken)
@@ -1989,7 +2024,8 @@ class ApproovService {
     }
 
     // a secure string is only substituted on a token-protected or secrets-only API
-    final String? noSecureStrings = (tokenProtected || secretsOnly) ? null : "token fetch status ${status.name}";
+    final String? noSecureStrings = notProtectedChannel ??
+        ((tokenProtected || secretsOnly) ? null : "token fetch status ${status.name}");
 
     // we now deal with any header substitutions, which may require further fetches but these should be using cached
     // results; a failed fetch puts its status in place of the placeholder
@@ -2036,16 +2072,12 @@ class ApproovService {
     await _callMutator("handleInterceptorProcessedRequest", decisions,
         (mutator) => mutator.handleInterceptorProcessedRequest(request, requestMutations));
 
-    // the request is then signed if it carries a valid token, by a signer installed as the mutator or otherwise by
-    // any set with enableMessageSigning; a token header that holds an empty token or a status is not signed, as
-    // both signatures depend on the token
+    // the request is then signed if it carries the token header, by a signer installed as the mutator or otherwise
+    // by any set with enableMessageSigning. A token header that holds an empty token or a status is signed too, so
+    // that the backend can verify that the reported status came from a genuine installation (spec 3.4)
     final signing = (decisions is ApproovDefaultMessageSigning) ? decisions._signing : _messageSigning;
     if ((signing != null) && (requestMutations.tokenHeaderKey != null)) {
-      if (tokenProtected && fetchResult.token.isNotEmpty) {
-        await _signRequest(request, pendingBodyBytes, requestMutations, signing);
-      } else {
-        Log.d("$TAG: Message signing: token fetch for $host: ${status.name} with no token, not signed");
-      }
+      await _signRequest(request, pendingBodyBytes, requestMutations, signing);
     }
   }
 
@@ -2652,12 +2684,13 @@ class ApproovDefaultMessageSigning extends ApproovServiceMutator {
   ApproovDefaultMessageSigning._withDecisions(ApproovServiceMutator decisions) : _decisions = decisions;
 
   /// Gets a new message signing service mutator that adds both the install and the account signature to every
-  /// request carrying a valid Approov token, and makes the decisions of the given mutator, such as
+  /// request carrying the Approov token header, and makes the decisions of the given mutator, such as
   /// ApproovServiceMutator.CLOSE_FAILURE, ApproovServiceMutator.ALWAYS_PROCEED or your own. Every decision hook calls
   /// the hook of that mutator. The processed request hook of that mutator is called before the request is signed,
   /// so that the signature covers any change it makes. A request whose token header holds an empty token or a
-  /// status, after a token fetch that did not give a token, is sent unsigned. A signature that cannot be produced is left out and the
-  /// request goes ahead with the other one, or unsigned. Install it with ApproovService.setServiceMutator.
+  /// status, after a token fetch that did not give a token, is signed too, so that the backend can verify the
+  /// status. A signature that cannot be produced is left out and the request goes ahead with the other one, or
+  /// unsigned. Install it with ApproovService.setServiceMutator.
   ///
   /// @param decisions is the mutator whose decisions are to be made, or null for ApproovServiceMutator.CLOSE_FAILURE
   /// @return a new signer with the default factory set to sign with both signatures

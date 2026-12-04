@@ -16,7 +16,7 @@ Entries marked **Breaking** need a source change. See [Upgrading from 3.5.x](REA
 - `ApproovService.getServerAdjustedCurrentTimeMS()`, the current time corrected to the clock of the Approov servers. Signatures take `created` and `expires` from it. It throws `ApproovException` before `initialize` and in bypass mode, as `fetchToken` does.
 - `ApproovService.setInstallAttributes(String)`.
 - The names that all Approov packages use: `setTokenHeader`, `getTokenHeader`, `getTokenPrefix`, `setTraceIDHeader`, `getTraceIDHeader`, `isApproovServiceEnabled` and `isApproovProtectionEnabled`.
-- `ApproovLogLevel.INFO` and `ApproovLogLevel.DEBUG`. The loggable token is logged at `DEBUG` only.
+- **Breaking:** `ApproovLogLevel.INFO` and `ApproovLogLevel.DEBUG`, placed before `TRACE`. This changes the `index` of `TRACE`, and an exhaustive `switch` on `ApproovLogLevel` needs the new cases. The loggable token is logged at `DEBUG` only.
 - `ApproovService.serviceLayerVersion`. The package sends `approov-service-flutter-dio-http2/3.7.0` to the SDK as a user property.
 - Swift Package Manager support for iOS.
 
@@ -25,14 +25,18 @@ Entries marked **Breaking** need a source change. See [Upgrading from 3.5.x](REA
 - The minimum versions are Android API level 23 and iOS 12.0.
 - **Breaking:** `fetchToken` throws on `NO_APPROOV_SERVICE`. It returns a token only on `SUCCESS`.
 - **Breaking:** An API added with `-noApproovToken` (`UNPROTECTED_URL`) has no token header. Its secure strings are still substituted.
-- **Breaking:** A failed secure string fetch no longer fails the request. The status name replaces the key, such as `X-Api-Key: REJECTED`. `UNKNOWN_KEY` leaves the value as your app wrote it.
-- **Breaking:** An exception that is not an `ApproovException`, thrown by a mutator hook, becomes an `ApproovException` that names the hook. Your own `ApproovException` reaches your app unchanged.
+- **Breaking:** A failed secure string fetch no longer fails the request. The status name replaces the key, such as `X-Api-Key: REJECTED`. This includes `UNKNOWN_KEY`.
+- **Breaking:** An exception thrown by your own code in a request mutator hook, also an `ApproovException`, becomes an `ApproovException` that names the hook. Its `error` field holds the original exception. The `CLOSE_FAILURE` decisions keep their 3.5.x exceptions. A direct method hook, such as `handleFetchTokenResult`, still passes your `ApproovException` through unchanged.
 - A failed token fetch only affects requests to your Approov API domains. Requests to other hosts are sent unchanged.
 - `NO_APPROOV_SERVICE` sends an empty token header. The trace ID header is sent whenever the SDK gives a trace ID, also an empty one.
 - `setUseApproovStatusIfNoToken(true)` puts the status in the token header for each failure that goes ahead.
-- A request that is not `https`, such as one with status `BAD_URL`, goes out unchanged when it goes ahead. It has no token header, trace header, secure string or signature.
+- A request that is not `https`, such as one with status `BAD_URL`, gets no secure string. When it goes ahead to one of your API domains, it has the token header (empty, or the status) and any trace header.
 - A request that is not `https` or has status `BAD_URL` logs one warning for each substitution header and query parameter that has a placeholder. The warning gives the name and the reason, but not the value. A request with no placeholder logs no warning.
 - The default logging level is now `INFO` (was `WARNING`).
+- Each `initialize` that is not ignored resets the configuration to its defaults: headers, prefix, binding, substitutions, exclusions, the mutator, message signing and the last ARC. The logging level is kept. Configure after `initialize`.
+- An invalid exclusion pattern is logged as an error.
+- A pinned HTTP/2 connection is not reused after the pins change. New requests open a connection with the new pins.
+- A listed host with no pins and no managed trust roots logs one warning, as its connections use the OS trust.
 - Secure strings are substituted only over `https`, with token fetch status `SUCCESS` or `UNPROTECTED_URL`.
 - Query parameters are substituted only for your API domains and never on a redirect. Only the value of the parameter changes.
 - Substitution header names match without regard to case. Using one header for both token binding and substitution throws `ArgumentError`.
@@ -45,7 +49,7 @@ Entries marked **Breaking** need a source change. See [Upgrading from 3.5.x](REA
 - Message signing signs the request as it is sent: no fragment, no explicit default port, `/` for an empty path and an IPv6 host in brackets. The `@query` component starts with `?`.
 - A missing install or account signature is logged as a warning once per isolate, and a request sent unsigned as an error once per isolate. Later ones are logged at debug level.
 - An install signature that is not canonical DER is left out of that request only.
-- Only a request with a valid Approov token is signed. A request that goes ahead with an empty token or the status in the token header is sent unsigned.
+- Each request that carries the token header is signed, also one that goes ahead with an empty token or the status in the token header.
 - A certificate pin mismatch fails only that connection. Later requests on the same `Dio` work.
 - A request with pinning always uses a connection with pinning. A request whose mutator turns pinning off uses its own connection.
 - The HTTP/1 fallback uses one pinned client for each origin.

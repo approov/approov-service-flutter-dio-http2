@@ -28,7 +28,7 @@ When the adapter fails a request, Dio gives your app a `DioException` whose `err
 static Future<void> initialize(String config, [String? comment])
 ```
 
-Initializes the Approov SDK with your account ID (`config`). The optional `comment` goes to the SDK unchanged. Pass `""` as `config` for bypass mode. After protection is on, the package ignores an empty `config`. A `config` that the SDK does not accept throws `ApproovException`. Each `initialize` that succeeds puts back the `DEFAULT` service mutator.
+Initializes the Approov SDK with your account ID (`config`). The optional `comment` goes to the SDK unchanged. Pass `""` as `config` for bypass mode. After protection is on, the package ignores an empty `config`. A `config` that the SDK does not accept throws `ApproovException`. Each `initialize` that succeeds resets the configuration to its defaults: the token and trace headers, the token prefix, `setUseApproovStatusIfNoToken`, the binding header, the substitutions, the exclusions, the `DEFAULT` service mutator, message signing and the last ARC. The logging level is kept. Make your configuration calls after `initialize`.
 
 #### isApproovServiceEnabled
 
