@@ -9,8 +9,9 @@ class ApproovHttp2PinningCache {
   final ApproovTransportCore _core;
   final _cache = <String, ApproovPinningConfig>{};
 
-  // the latest pinned config prepared for each origin, used for a new pinned connection. It is not cleared when
-  // the config epoch changes, so that a request prepared just before the change still finds its pinning.
+  // the newest pinned config prepared for each origin, used for a new pinned connection. It is not cleared when
+  // the config epoch changes, so that a request prepared just before the change still finds its pinning. The
+  // adapter opens new pinned connections when the epoch changes, so a connection made with older pins is not reused.
   final _activeConfig = <String, ApproovPinningConfig>{};
   int _seenConfigEpoch = -1;
 
@@ -40,19 +41,29 @@ class ApproovHttp2PinningCache {
     final key = _key(uri, shouldApplyPinning: shouldApplyPinning);
     final cached = _cache[key];
     if (cached != null && cached.configEpoch == _core.currentConfigEpoch) {
-      if (isPinned(cached)) _activeConfig[_originKey(uri)] = cached;
+      if (isPinned(cached)) _setActiveConfig(uri, cached);
       return cached;
     }
 
     final prepared = await _core.preparePinningForUri(uri);
-    if (isPinned(prepared)) _activeConfig[_originKey(uri)] = prepared;
+    if (isPinned(prepared)) _setActiveConfig(uri, prepared);
     if (!prepared.forceNoConnection) {
       _cache[key] = prepared;
     }
     return prepared;
   }
 
-  /// Gets the latest pinned config prepared for the origin of a URI.
+  // sets the pinned config for new connections to the origin of a URI. A config prepared for an older config epoch
+  // never replaces one of a newer epoch, as a slow preparation can finish after a faster one that read newer pins.
+  void _setActiveConfig(Uri uri, ApproovPinningConfig pinning) {
+    final key = _originKey(uri);
+    final active = _activeConfig[key];
+    if ((active == null) || (pinning.configEpoch >= active.configEpoch)) {
+      _activeConfig[key] = pinning;
+    }
+  }
+
+  /// Gets the newest pinned config prepared for the origin of a URI.
   ///
   /// @param uri is the URI to get the pinning for
   /// @return the pinned config, or null if there is none, for instance after the host was invalidated

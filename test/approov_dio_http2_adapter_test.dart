@@ -806,6 +806,64 @@ void main() {
     expect(settings.single.context, same(core.pinnedContexts.single));
   });
 
+  test('a pinned connection is not reused after the pins change', () async {
+    final core = _FakeCore();
+    final managers = <_FakeConnectionManager>[];
+    final adapter = ApproovDioHttp2Adapter(
+      core: core,
+      connectionManagerFactory: (onClientCreate) {
+        final manager =
+            _FakeConnectionManager(onClientCreate, core.pinnedContexts);
+        managers.add(manager);
+        return manager;
+      },
+    );
+
+    await expectLater(
+      adapter.fetch(_options('GET', 'https://api.example.com/one'), null, null),
+      throwsA(isA<DioException>()),
+    );
+    // a configuration update changes the pins
+    core.currentConfigEpoch = 2;
+    await expectLater(
+      adapter.fetch(_options('GET', 'https://api.example.com/two'), null, null),
+      throwsA(isA<DioException>()),
+    );
+
+    final used = managers.expand((manager) => manager.used).toList();
+    expect(used, hasLength(2));
+    expect(core.pinnedContexts, hasLength(2));
+    expect(used.first.$2.context, same(core.pinnedContexts.first));
+    expect(used.last.$2.context, same(core.pinnedContexts.last));
+    // the connection manager of the old pins takes no new request
+    expect(managers.where((manager) => manager.closeCalls > 0), isNotEmpty);
+  });
+
+  test('an older pinning prepared late does not replace newer pins', () async {
+    final slowPrepare = Completer<void>();
+    final core = _FakeCore(
+      afterPrepare: (uri) async {
+        if (uri.path == '/slow') await slowPrepare.future;
+      },
+    );
+    final cache = ApproovHttp2PinningCache(core);
+
+    // the slow request reads the pins of epoch 1, then waits
+    final slow = cache.prepare(Uri.parse('https://api.example.com/slow'),
+        shouldApplyPinning: true);
+    await Future<void>.delayed(Duration.zero);
+    // the pins change and a second request prepares the new pins first
+    core.currentConfigEpoch = 2;
+    await cache.prepare(Uri.parse('https://api.example.com/fast'),
+        shouldApplyPinning: true);
+    slowPrepare.complete();
+    await slow;
+
+    final active = cache.lookup(Uri.parse('https://api.example.com/'));
+    expect(active?.configEpoch, 2);
+    expect(active?.securityContext, same(core.pinnedContexts.last));
+  });
+
   test('a new connection fails closed when its host was invalidated',
       () async {
     final core = _FakeCore();
@@ -934,9 +992,13 @@ class _FakeCore extends ApproovTransportCore {
     ApproovPinningConfig Function(Uri uri, int epoch, bool forceNoConnection)?
         pinning,
     bool forceNoConnection = false,
+    this.afterPrepare,
   })  : _prepare = prepare,
         _pinning = pinning,
         _forceNoConnection = forceNoConnection;
+
+  // called after the pins are read and before the pinning is returned, to model a slow certificate probe
+  final Future<void> Function(Uri uri)? afterPrepare;
 
   final ApproovPreparedRequest Function(ApproovTransportRequest)? _prepare;
   final ApproovPinningConfig Function(
@@ -972,10 +1034,12 @@ class _FakeCore extends ApproovTransportCore {
     }
     final context = SecurityContext(withTrustedRoots: false);
     pinnedContexts.add(context);
-    return ApproovPinningConfig(
+    final result = ApproovPinningConfig(
       configEpoch: currentConfigEpoch,
       securityContext: context,
     );
+    await afterPrepare?.call(uri);
+    return result;
   }
 
   @override

@@ -1282,6 +1282,9 @@ class ApproovService {
   // true once a fall back to the device clock in _signatureTimeMS has been logged as a warning
   static bool _serverTimeFallbackLogged = false;
 
+  // the listed hosts already logged as falling back to the OS trust, so that each is logged once
+  static final _osTrustWarnedHosts = <String>{};
+
   /// Gets the time for a message signature: the server adjusted time, or the device clock if it is not available.
   ///
   /// @return the current time in milliseconds since the epoch
@@ -2519,6 +2522,10 @@ class ApproovService {
 
     var tokenFinishTime = 0;
     Map<dynamic, dynamic> allPins = {};
+    // the pinning is stamped with the config epoch read just before the pins, never with a later one: a token
+    // fetch for another request can move the epoch on while this one waits, and a config stamped with the newer
+    // epoch but holding the older pins would then be taken for current
+    var pinsEpoch = _configEpoch;
     if (isExcluded) {
       allPins = await getPins("public-key-sha256");
     } else {
@@ -2532,6 +2539,7 @@ class ApproovService {
         Log.d("$TAG: $isolate Dio pinning setup, dynamic configuration update");
       }
 
+      pinsEpoch = _configEpoch;
       allPins = await getPins("public-key-sha256");
 
       if ((fetchResult.tokenFetchStatus != ApproovTokenFetchStatus.SUCCESS) &&
@@ -2544,7 +2552,7 @@ class ApproovService {
           Log.d(
               "$TAG: $isolate force apply pins asserted so forcing no connection");
           return ApproovPinningConfig(
-            configEpoch: _configEpoch,
+            configEpoch: pinsEpoch,
             forceNoConnection: true,
           );
         }
@@ -2555,9 +2563,11 @@ class ApproovService {
     // different case or a trailing dot escapes the pins
     final host = _normalizeHost(uri.host);
     var pins = const <dynamic>[];
+    var isListed = false;
     for (final entry in allPins.entries) {
       final domain = entry.key;
       if ((domain is String) && (domain != "*") && (_normalizeHost(domain) == host) && (entry.value != null)) {
+        isListed = true;
         pins = entry.value as List;
         if (pins.isEmpty && (allPins["*"] != null)) {
           pins = allPins["*"] as List;
@@ -2567,9 +2577,13 @@ class ApproovService {
     }
 
     if (pins.isEmpty) {
+      if (isListed && _osTrustWarnedHosts.add(host)) {
+        // an Approov API domain with no pins of its own and no managed trust roots relies on the OS trust
+        Log.w("$TAG: $host has no pins and no managed trust roots, its connections use the OS trust");
+      }
       Log.d(
           "$TAG: $isolate Dio transport ready for ${uri.host}, without pinning restriction");
-      return ApproovPinningConfig(configEpoch: _configEpoch);
+      return ApproovPinningConfig(configEpoch: pinsEpoch);
     }
 
     // the host is pinned so its certificates are needed, and a connection is forced to fail if they cannot be
@@ -2578,7 +2592,7 @@ class ApproovService {
     if (hostCerts == null) {
       Log.d("$TAG: $isolate cannot get certificates by probing ${uri.host}");
       return ApproovPinningConfig(
-        configEpoch: _configEpoch,
+        configEpoch: pinsEpoch,
         forceNoConnection: true,
       );
     }
@@ -2592,7 +2606,7 @@ class ApproovService {
     Log.d(
         "$TAG: $isolate Dio transport ready for ${uri.host}, pinningFinish ${stopWatch.elapsedMilliseconds - tokenFinishTime}ms");
     return ApproovPinningConfig(
-      configEpoch: _configEpoch,
+      configEpoch: pinsEpoch,
       securityContext: securityContext,
     );
   }
@@ -2600,6 +2614,7 @@ class ApproovService {
   @visibleForTesting
   static void resetForTesting() {
     _serverTimeFallbackLogged = false;
+    _osTrustWarnedHosts.clear();
     _isInitialized = false;
     _isApproovEnabled = false;
     _initialConfig = null;

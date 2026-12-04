@@ -57,10 +57,11 @@ class ApproovDioHttp2Adapter implements HttpClientAdapter {
             );
       }
 
-      _http2Adapter = Http2Adapter(
-        createManager(_configureClient),
-        onNotSupported: _handleHttp2NotSupported,
-      );
+      _createPinnedAdapter = () => Http2Adapter(
+            createManager(_configureClient),
+            onNotSupported: _handleHttp2NotSupported,
+          );
+      _http2Adapter = _createPinnedAdapter!();
       _unpinnedHttp2Adapter = Http2Adapter(
         createManager(_configureUnpinnedClient),
         onNotSupported: _handleHttp2NotSupported,
@@ -88,8 +89,16 @@ class ApproovDioHttp2Adapter implements HttpClientAdapter {
 
   late final ApproovHttp2PinningCache _pinningCache;
 
-  // the HTTP/2 adapter for requests with a pinned host
-  late final HttpClientAdapter _http2Adapter;
+  // the HTTP/2 adapter for requests with a pinned host. dio keeps a connection open while requests use it, and its
+  // pins are set only when it is made, so the adapter is replaced when the config epoch of the pins moves on: a
+  // connection made with older pins then takes no new request
+  late HttpClientAdapter _http2Adapter;
+
+  // the config epoch of the pins that the pinned HTTP/2 adapter was made for
+  int _pinnedAdapterEpoch = -1;
+
+  // makes a new pinned HTTP/2 adapter, or null if an inner adapter was given
+  HttpClientAdapter Function()? _createPinnedAdapter;
 
   // the HTTP/2 adapter for requests without pinning
   late final HttpClientAdapter _unpinnedHttp2Adapter;
@@ -154,6 +163,22 @@ class ApproovDioHttp2Adapter implements HttpClientAdapter {
     };
   }
 
+  // gets the pinned HTTP/2 adapter for a request whose pins belong to a config epoch. If the epoch is newer than the
+  // one of the current adapter, a new adapter is made and the old one is closed without force, so that requests
+  // already on its connections finish but no new request uses a connection made with the older pins. A request
+  // whose pins are older than the current adapter uses the current adapter, whose new connections take the newest
+  // pins of their origin.
+  HttpClientAdapter _pinnedAdapterFor(int epoch) {
+    final create = _createPinnedAdapter;
+    if ((create == null) || (epoch <= _pinnedAdapterEpoch)) return _http2Adapter;
+    if (_pinnedAdapterEpoch >= 0) {
+      _http2Adapter.close();
+      _http2Adapter = create();
+    }
+    _pinnedAdapterEpoch = epoch;
+    return _http2Adapter;
+  }
+
   // leaves a new HTTP/2 connection for a request without pinning on the system trusted roots
   void _configureUnpinnedClient(Uri uri, ClientSetting config) {}
 
@@ -179,8 +204,9 @@ class ApproovDioHttp2Adapter implements HttpClientAdapter {
       if (redirects.isEmpty) firstHopMutator = attempt.mutator;
       ResponseBody response;
       try {
-        final http2Adapter =
-            attempt.isPinned ? _http2Adapter : _unpinnedHttp2Adapter;
+        final http2Adapter = attempt.isPinned
+            ? _pinnedAdapterFor(attempt.pinningEpoch)
+            : _unpinnedHttp2Adapter;
         response = await http2Adapter.fetch(
           attempt.options,
           attempt.requestStream,
@@ -284,6 +310,7 @@ class ApproovDioHttp2Adapter implements HttpClientAdapter {
       replayableBodyBytes: mapped.replayableBodyBytes ?? prepared.bodyBytes,
       mutator: prepared.mutator,
       isPinned: ApproovHttp2PinningCache.isPinned(pinning),
+      pinningEpoch: pinning.configEpoch,
     );
   }
 
@@ -429,6 +456,7 @@ class _PreparedAttempt {
     required this.replayableBodyBytes,
     required this.mutator,
     required this.isPinned,
+    required this.pinningEpoch,
   });
 
   final RequestOptions options;
@@ -439,6 +467,9 @@ class _PreparedAttempt {
 
   // whether the request must use a pinned connection
   final bool isPinned;
+
+  // the config epoch of the pins the request was prepared with
+  final int pinningEpoch;
 }
 
 class _RedirectedRequest {
