@@ -164,9 +164,12 @@ static const NSTimeInterval FETCH_CERTIFICATES_TIMEOUT = 3;
     didReceiveChallenge:(NSURLAuthenticationChallenge *)challenge
     completionHandler:(void (^)(NSURLSessionAuthChallengeDisposition, NSURLCredential * _Nullable))completionHandler
 {
-    // ignore any requests that are not related to server trust
-    if (![challenge.protectionSpace.authenticationMethod isEqualToString:NSURLAuthenticationMethodServerTrust])
+    // a challenge that is not about server trust gets the default handling: URLSession waits for a disposition for
+    // every challenge, so returning without calling the completion handler stalls the probe until it times out
+    if (![challenge.protectionSpace.authenticationMethod isEqualToString:NSURLAuthenticationMethodServerTrust]) {
+        completionHandler(NSURLSessionAuthChallengePerformDefaultHandling, nil);
         return;
+    }
 
     // check we have a server trust
     SecTrustRef serverTrust = challenge.protectionSpace.serverTrust;
