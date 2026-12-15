@@ -198,7 +198,7 @@ void main() {
     );
 
     // an empty or fragment-only location inherits the query the app wrote, so its placeholders are substituted
-    // again; a query the server sent, and any hop that inherits it, is the server's (spec 7.3)
+    // again; a query the server sent, and any hop that inherits it, is the server's
     expect(core.requests.map((request) => request.queryIsAppOwn),
         [true, true, true, false, false]);
   });

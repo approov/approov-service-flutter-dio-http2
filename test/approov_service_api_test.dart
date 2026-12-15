@@ -229,7 +229,7 @@ void main() {
     ApproovService.addSubstitutionHeader('X-Bind', null);
   });
 
-  // spec 5.7(b): each initialize that is not ignored resets the configuration to its defaults, except the logging level
+  // each initialize that is not ignored resets the configuration to its defaults, except the logging level
   for (final config in ['config', '']) {
     test('initialize("$config") again resets the configuration', () async {
       await ApproovService.initialize(config);
@@ -267,7 +267,7 @@ void main() {
     expect(ApproovService.getTokenHeader(), 'Authorization');
   });
 
-  // spec 5.10: no line carries a message signature, and FormatException.toString() quotes its input
+  // no line carries a message signature, and FormatException.toString() quotes its input
   test('a malformed install signature is not quoted in the exception', () async {
     await ApproovService.initialize('config');
     await expectLater(

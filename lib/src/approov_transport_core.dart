@@ -59,7 +59,7 @@ class ApproovTransportRequest {
 
   /// Whether the query of [uri] is the one the app wrote, so that its secure string placeholders are substituted.
   /// A redirect hop whose location is empty or only a fragment inherits the app's query, while a query the server
-  /// sent is never substituted (spec 7.3). Null means true on the first hop and false on a redirect hop, which is
+  /// sent is never substituted. Null means true on the first hop and false on a redirect hop, which is
   /// known by a non-null [mutator].
   final bool? queryIsAppOwn;
 }

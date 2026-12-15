@@ -137,7 +137,7 @@ void main() {
               .build(context)));
     });
 
-    // spec 3.3: the default covered components include the trace header when present
+    // the default covered components include the trace header when present
     test('the trace ID header is covered by default when present', () {
       for (final factory in [
         SignatureParametersFactory.generateDefaultFactory(),

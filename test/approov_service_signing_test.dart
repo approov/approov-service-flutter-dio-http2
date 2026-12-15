@@ -195,7 +195,7 @@ void main() {
     final prepared = await ApproovService.prepareTransportRequest(
         transportRequest('https://api.example.com/p'));
     expect(header(prepared, 'Approov-Token'), '');
-    // spec 3.4: the token header as sent, empty or a status, is covered so the backend can trust the status
+    // the token header as sent, empty or a status, is covered so the backend can trust the status
     expect(header(prepared, 'Signature'), isNotNull);
     expect(header(prepared, 'Signature-Input'), contains('"approov-token"'));
     expect(visibleSigningLogs(), isEmpty);

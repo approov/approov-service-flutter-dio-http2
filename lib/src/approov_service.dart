@@ -2137,7 +2137,7 @@ class ApproovService {
 
     // the request is then signed if it carries the token header, by a signer installed as the mutator or otherwise
     // by any set with enableMessageSigning. A token header that holds an empty token or a status is signed too, so
-    // that the backend can verify that the reported status came from a genuine installation (spec 3.4)
+    // that the backend can verify that the reported status came from a genuine installation
     final signing = (decisions is ApproovDefaultMessageSigning) ? decisions._signing : _messageSigning;
     if ((signing != null) && (requestMutations.tokenHeaderKey != null)) {
       await _signRequest(request, pendingBodyBytes, requestMutations, signing);

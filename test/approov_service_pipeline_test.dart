@@ -664,7 +664,7 @@ void main() {
       expect(await ApproovService.getLastARC(), '');
     });
 
-    // spec 5.3: the last ARC is the one of the most recent fetch, so a direct fetch that fails clears it, as a
+    // the last ARC is the one of the most recent fetch, so a direct fetch that fails clears it, as a
     // failed token fetch does
     test('a failed direct fetch clears the last ARC', () async {
       await ApproovService.initialize('config');
