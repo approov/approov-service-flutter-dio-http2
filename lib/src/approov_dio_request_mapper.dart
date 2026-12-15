@@ -27,6 +27,7 @@ class ApproovDioRequestMapper {
     required int maxBodyBytesForSigning,
     required ApproovBodySigningPolicy bodySigningPolicy,
     ApproovServiceMutator? mutator,
+    bool? queryIsAppOwn,
   }) async {
     final headers = headersFromDio(options.headers);
 
@@ -39,6 +40,7 @@ class ApproovDioRequestMapper {
           bodyBytes: null,
           bodyIsStreaming: false,
           mutator: mutator,
+          queryIsAppOwn: queryIsAppOwn,
         ),
         requestStream: null,
         replayableBodyBytes: null,
@@ -55,6 +57,7 @@ class ApproovDioRequestMapper {
             bodyBytes: null,
             bodyIsStreaming: true,
             mutator: mutator,
+            queryIsAppOwn: queryIsAppOwn,
           ),
           requestStream: requestStream,
           replayableBodyBytes: null,
@@ -90,6 +93,7 @@ class ApproovDioRequestMapper {
                 bodyBytes: null,
                 bodyIsStreaming: true,
                 mutator: mutator,
+                queryIsAppOwn: queryIsAppOwn,
               ),
               requestStream: _streamFromBufferedPrefixAndIterator(
                 chunks,
@@ -113,6 +117,7 @@ class ApproovDioRequestMapper {
             bodyBytes: bodyBytes,
             bodyIsStreaming: false,
             mutator: mutator,
+            queryIsAppOwn: queryIsAppOwn,
           ),
           requestStream: Stream<Uint8List>.fromIterable(chunks),
           replayableBodyBytes: bodyBytes,

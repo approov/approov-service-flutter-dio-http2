@@ -1045,6 +1045,7 @@ class ApproovService {
     try {
       await _invokeFgMethod('fetchSecureString', arguments);
     } catch (err) {
+      _recordLastARC(null);
       throw ApproovException('$err');
     }
 
@@ -1061,6 +1062,7 @@ class ApproovService {
         results = await _invokeBgMethod('waitForFetchValue', waitArgs);
       } catch (err) {
         _platformTransactions.remove(transactionID);
+        _recordLastARC(null);
         throw ApproovException('$err');
       }
       completer.complete(results);
@@ -1079,6 +1081,7 @@ class ApproovService {
       String isolate = _isRootIsolate ? "root" : "background";
       Log.d("$TAG: $isolate precheck: ${fetchResult.tokenFetchStatus.name}");
     } catch (err) {
+      _recordLastARC(null);
       throw ApproovException('$err');
     }
 
@@ -1404,6 +1407,7 @@ class ApproovService {
     try {
       await _invokeFgMethod('fetchSecureString', arguments);
     } catch (err) {
+      _recordLastARC(null);
       throw ApproovException('$err');
     }
 
@@ -1420,6 +1424,7 @@ class ApproovService {
         results = await _invokeBgMethod('waitForFetchValue', waitArgs);
       } catch (err) {
         _platformTransactions.remove(transactionID);
+        _recordLastARC(null);
         throw ApproovException('$err');
       }
       completer.complete(results);
@@ -1439,6 +1444,7 @@ class ApproovService {
       Log.d(
           "$TAG: $isolate fetchSecureString $type: $key, ${fetchResult.tokenFetchStatus.name}");
     } catch (err) {
+      _recordLastARC(null);
       throw ApproovException('$err');
     }
 
@@ -1482,6 +1488,7 @@ class ApproovService {
     try {
       await _invokeFgMethod('fetchCustomJWT', arguments);
     } catch (err) {
+      _recordLastARC(null);
       throw ApproovException('$err');
     }
 
@@ -1498,6 +1505,7 @@ class ApproovService {
         results = await _invokeBgMethod('waitForFetchValue', waitArgs);
       } catch (err) {
         _platformTransactions.remove(transactionID);
+        _recordLastARC(null);
         throw ApproovException('$err');
       }
       completer.complete(results);
@@ -1517,6 +1525,7 @@ class ApproovService {
       Log.d(
           "$TAG: $isolate fetchCustomJWT: ${fetchResult.tokenFetchStatus.name}");
     } catch (err) {
+      _recordLastARC(null);
       throw ApproovException('$err');
     }
 
@@ -1672,6 +1681,7 @@ class ApproovService {
       try {
         await _invokeFgMethod('fetchSecureString', arguments);
       } catch (err) {
+        _recordLastARC(null);
         throw ApproovException('$err');
       }
 
@@ -1688,6 +1698,7 @@ class ApproovService {
           results = await _invokeBgMethod('waitForFetchValue', waitArgs);
         } catch (err) {
           _platformTransactions.remove(transactionID);
+          _recordLastARC(null);
           throw ApproovException('$err');
         }
         completer.complete(results);
@@ -1708,6 +1719,7 @@ class ApproovService {
         Log.d(
             "$TAG: $isolate substituting query parameter $queryParameter: ${fetchResult.tokenFetchStatus.name}");
       } catch (err) {
+        _recordLastARC(null);
         throw ApproovException('$err');
       }
 
@@ -2165,9 +2177,10 @@ class ApproovService {
     }
   }
 
-  /// Signs a request that carries a valid Approov token with the signatures configured for its host. Only a
-  /// required body digest that cannot be made and an unsupported signature algorithm fail the request. Any other
-  /// failure is logged and the request is sent unsigned, without any header that signing adds.
+  /// Signs a request that carries the token header, with a token, an empty token or a status, with the signatures
+  /// configured for its host. Only a required body digest that cannot be made and an unsupported signature algorithm
+  /// fail the request. Any other failure is logged and the request is sent unsigned, without any header that signing
+  /// adds.
   ///
   /// @param request is the request as Approov and the service mutator left it
   /// @param pendingBodyBytes holds the body bytes to be sent, or null if they are not available
@@ -2548,7 +2561,7 @@ class ApproovService {
       shouldProcessApproov: preparation.shouldProcessApproov,
       requestMutations: preparation.requestMutations,
       mutator: preparation.mutator,
-      replaceUri: (request.mutator == null) ? (uri) => mutableRequest.uri = uri : null,
+      replaceUri: (request.queryIsAppOwn ?? (request.mutator == null)) ? (uri) => mutableRequest.uri = uri : null,
     );
 
     return ApproovPreparedRequest(
@@ -2722,8 +2735,8 @@ class ApproovService {
   }
 }
 
-// ApproovDefaultMessageSigning is a service mutator that adds HTTP message signatures to the requests that carry a
-// valid Approov token. Install it with ApproovService.setServiceMutator.
+// ApproovDefaultMessageSigning is a service mutator that adds HTTP message signatures to the requests that carry the
+// Approov token header. Install it with ApproovService.setServiceMutator.
 class ApproovDefaultMessageSigning extends ApproovServiceMutator {
   /// Constructs a message signing service mutator with no factory, so that nothing is signed until a default factory
   /// or a host factory is set. It makes the ApproovServiceMutator.CLOSE_FAILURE decisions.

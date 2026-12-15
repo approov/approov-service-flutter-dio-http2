@@ -124,7 +124,7 @@ Read the [changelog](CHANGELOG.md) for the full list of changes. Test your app a
 * `prefetch()` is removed. The SDK does the prefetch itself.
 * `setApproovInterceptorExtensions` and `getApproovInterceptorExtensions` are removed. Use `setServiceMutator` and `getServiceMutator`.
 * `fetchToken` throws on `NO_APPROOV_SERVICE`. It returns a token only on `SUCCESS`.
-* An exception that is not an `ApproovException`, thrown by your mutator hook, reaches your app as an `ApproovException` that names the hook.
+* An exception thrown by your request mutator hook, also an `ApproovException`, reaches your app as an `ApproovException` that names the hook. Its `error` field holds the original exception. A direct method hook, such as `handleFetchTokenResult`, still passes your `ApproovException` through unchanged.
 * A switch over `ApproovLogLevel` must handle the new values `INFO` and `DEBUG`.
 
 ### Behaviour changes

@@ -358,9 +358,11 @@ class ApproovRequestMutations {
 /// Allows customization of Approov lifecycle and request processing behavior.
 ///
 /// Extend this class and override the hooks to change a decision, then install it with
-/// `ApproovService.setServiceMutator`. An app that wants a request aborted throws an [ApproovException] from the
-/// relevant hook, which reaches the app unchanged. Any other exception a hook throws becomes an
-/// [ApproovException] naming the hook.
+/// `ApproovService.setServiceMutator`. An app that wants a request aborted throws an exception from the relevant
+/// hook. On the request path, the app receives an [ApproovException] that names the hook, with the thrown exception,
+/// an [ApproovException] included, as its error. Only the exceptions of the standard CLOSE_FAILURE decisions and an
+/// [ApproovException] thrown by a direct method hook (handlePrecheckResult, handleFetchTokenResult,
+/// handleFetchSecureStringResult, handleFetchCustomJWTResult) reach the app unchanged.
 class ApproovServiceMutator {
   /// Decisions that abort a request on a token fetch failure, which are also the defaults of this class. A request
   /// proceeds on `SUCCESS` and `NO_APPROOV_SERVICE`, `UNKNOWN_URL` and `UNPROTECTED_URL` get no Approov header, and

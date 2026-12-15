@@ -166,8 +166,7 @@ class ApproovDioHttp2Adapter implements HttpClientAdapter {
   // gets the pinned HTTP/2 adapter for a request whose pins belong to a config epoch. If the epoch is newer than the
   // one of the current adapter, a new adapter is made and the old one is closed without force, so that requests
   // already on its connections finish but no new request uses a connection made with the older pins. A request
-  // whose pins are older than the current adapter uses the current adapter, whose new connections take the newest
-  // pins of their origin.
+  // whose pins are older than the current adapter prepares its pins again first (_adapterForAttempt).
   HttpClientAdapter _pinnedAdapterFor(int epoch) {
     final create = _createPinnedAdapter;
     if ((create == null) || (epoch <= _pinnedAdapterEpoch)) return _http2Adapter;
@@ -177,6 +176,34 @@ class ApproovDioHttp2Adapter implements HttpClientAdapter {
     }
     _pinnedAdapterEpoch = epoch;
     return _http2Adapter;
+  }
+
+  // gets the HTTP/2 adapter for a prepared attempt. A pinned attempt whose pins are older than the pinned adapter
+  // prepares its pins again before it dispatches: a new connection takes the newest pins prepared for its origin, and
+  // an origin whose newest pins are from before the change would otherwise open a connection in the newer adapter
+  // with the older pins, which later requests with the newer pins then reuse.
+  Future<HttpClientAdapter> _adapterForAttempt(_PreparedAttempt attempt) async {
+    if (!attempt.isPinned) return _unpinnedHttp2Adapter;
+    var epoch = attempt.pinningEpoch;
+    while (epoch < _pinnedAdapterEpoch) {
+      final pinning = await _pinningCache.prepare(
+        attempt.options.uri,
+        shouldApplyPinning: true,
+      );
+      if (pinning.forceNoConnection) {
+        throw DioException.connectionError(
+          requestOptions: attempt.options,
+          reason:
+              'Approov pinning forced no connection for ${attempt.options.uri.host}.',
+        );
+      }
+      // the newer configuration has no pins for the host
+      if (!ApproovHttp2PinningCache.isPinned(pinning)) {
+        return _unpinnedHttp2Adapter;
+      }
+      epoch = pinning.configEpoch;
+    }
+    return _pinnedAdapterFor(epoch);
   }
 
   // leaves a new HTTP/2 connection for a request without pinning on the system trusted roots
@@ -195,18 +222,21 @@ class ApproovDioHttp2Adapter implements HttpClientAdapter {
     // the mutator that processed the first hop also processes every redirect hop
     ApproovServiceMutator? firstHopMutator;
 
+    // whether the query of this hop is the one the app wrote: a redirect hop keeps it only when its location
+    // inherits the query, as an empty or fragment-only location does
+    var queryIsAppOwn = true;
+
     while (true) {
       final attempt = await _prepareAttempt(
         options,
         requestStream,
         redirects.isEmpty ? null : firstHopMutator,
+        queryIsAppOwn,
       );
       if (redirects.isEmpty) firstHopMutator = attempt.mutator;
       ResponseBody response;
       try {
-        final http2Adapter = attempt.isPinned
-            ? _pinnedAdapterFor(attempt.pinningEpoch)
-            : _unpinnedHttp2Adapter;
+        final http2Adapter = await _adapterForAttempt(attempt);
         response = await http2Adapter.fetch(
           attempt.options,
           attempt.requestStream,
@@ -237,6 +267,7 @@ class ApproovDioHttp2Adapter implements HttpClientAdapter {
       // a relative location is resolved against the URI the app wrote for this hop, not the one prepared by Approov
       final redirectUri = Uri.parse(location);
       final resolvedUri = _resolveRedirectUri(options.uri, redirectUri);
+      queryIsAppOwn = queryIsAppOwn && _inheritsQuery(redirectUri);
       redirects.add(
         RedirectRecord(
             response.statusCode, attempt.options.method, redirectUri),
@@ -260,6 +291,7 @@ class ApproovDioHttp2Adapter implements HttpClientAdapter {
     RequestOptions options,
     Stream<Uint8List>? requestStream,
     ApproovServiceMutator? mutator,
+    bool queryIsAppOwn,
   ) async {
     final mapped = await ApproovDioRequestMapper.fromDio(
       options,
@@ -267,6 +299,7 @@ class ApproovDioHttp2Adapter implements HttpClientAdapter {
       maxBodyBytesForSigning: maxBodyBytesForSigning,
       bodySigningPolicy: _bodySigningPolicy,
       mutator: mutator,
+      queryIsAppOwn: queryIsAppOwn,
     );
     final prepared = await _core.prepareTransportRequest(mapped.request);
     final pinning = await _pinningCache.prepare(
@@ -351,6 +384,15 @@ class ApproovDioHttp2Adapter implements HttpClientAdapter {
       }
     }
     return null;
+  }
+
+  // determines if a redirect location inherits the query of the URI it is resolved against (RFC 3986 section
+  // 5.2.2): a reference with no scheme, authority, path or query, which is an empty or fragment-only location
+  static bool _inheritsQuery(Uri redirectUri) {
+    return !redirectUri.hasScheme &&
+        !redirectUri.hasAuthority &&
+        redirectUri.path.isEmpty &&
+        !redirectUri.hasQuery;
   }
 
   Uri _resolveRedirectUri(Uri currentUri, Uri redirectUri) {

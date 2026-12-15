@@ -37,6 +37,9 @@ class MockPlatform {
   // error thrown by setUserProperty, if any
   Object? userPropertyError;
 
+  // error thrown by fetchSecureString, if any
+  Object? secureStringError;
+
   // handlers for any other foreground method, keyed by method name
   final Map<String, FutureOr<Object?> Function(Map<String, dynamic> args)>
       fgHandlers = {};
@@ -67,6 +70,7 @@ class MockPlatform {
           _deliver(args, result);
           return null;
         case 'fetchSecureString':
+          if (secureStringError != null) throw secureStringError!;
           final key = args['key'] as String;
           events.add('secure:$key');
           _deliver(args,
@@ -166,7 +170,8 @@ class RecordingMutator extends ApproovServiceMutator {
 
 ApproovTransportRequest transportRequest(String url,
     {Map<String, List<String>> headers = const {},
-    ApproovServiceMutator? mutator}) {
+    ApproovServiceMutator? mutator,
+    bool? queryIsAppOwn}) {
   return ApproovTransportRequest(
     method: 'GET',
     uri: Uri.parse(url),
@@ -174,6 +179,7 @@ ApproovTransportRequest transportRequest(String url,
     bodyBytes: null,
     bodyIsStreaming: false,
     mutator: mutator,
+    queryIsAppOwn: queryIsAppOwn,
   );
 }
 
@@ -557,6 +563,18 @@ void main() {
       expect(platform.events, isNot(contains('secure:k1')));
     });
 
+    test('query parameters are substituted on a redirect hop that inherits the app query', () async {
+      ApproovService.addSubstitutionQueryParam('api_key');
+      platform.secureStrings = {
+        'k1': {'TokenFetchStatus': 'SUCCESS', 'SecureString': 'S1'},
+      };
+      final prepared = await ApproovService.prepareTransportRequest(
+          transportRequest('https://api.example.com/p?api_key=k1',
+              mutator: ApproovServiceMutator.DEFAULT, queryIsAppOwn: true));
+      expect(prepared.uri.query, 'api_key=S1');
+      expect(platform.events, contains('secure:k1'));
+    });
+
     test('secure strings are not substituted over http', () async {
       ApproovService.addSubstitutionQueryParam('api_key');
       ApproovService.addSubstitutionHeader('Api-Key', null);
@@ -652,6 +670,32 @@ void main() {
       await ApproovService.prepareTransportRequest(
           transportRequest('https://other.example.com/p'));
       expect(await ApproovService.getLastARC(), '');
+    });
+
+    // spec 5.3: the last ARC is the one of the most recent fetch, so a direct fetch that fails clears it, as a
+    // failed token fetch does
+    test('a failed direct fetch clears the last ARC', () async {
+      await ApproovService.initialize('config');
+      platform.secureStringError = PlatformException(code: 'ERROR');
+      platform.fgHandlers['fetchCustomJWT'] =
+          (args) => throw PlatformException(code: 'ERROR');
+      final calls = <String, Future<Object?> Function()>{
+        'precheck': () => ApproovService.precheck(),
+        'fetchSecureString': () => ApproovService.fetchSecureString('k', null),
+        'fetchCustomJWT': () => ApproovService.fetchCustomJWT('{}'),
+        'substituteQueryParam': () => ApproovService.substituteQueryParam(
+            Uri.parse('https://api.example.com/p?api_key=k'), 'api_key'),
+      };
+      for (final call in calls.entries) {
+        platform.tokenFor = (url) =>
+            {'TokenFetchStatus': 'SUCCESS', 'Token': 't', 'ARC': 'ARC1'};
+        await ApproovService.prepareTransportRequest(
+            transportRequest('https://api.example.com/p'));
+        expect(await ApproovService.getLastARC(), 'ARC1', reason: call.key);
+        await expectLater(call.value(), throwsA(isA<ApproovException>()),
+            reason: call.key);
+        expect(await ApproovService.getLastARC(), '', reason: call.key);
+      }
     });
   });
 

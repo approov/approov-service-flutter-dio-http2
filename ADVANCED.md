@@ -68,7 +68,7 @@ Message signing adds HTTP message signatures (RFC 9421) to a request. It is **of
 
 ### Install the signer
 
-`ApproovDefaultMessageSigning.combined()` gives a signer that adds two signatures to each request that carries a valid Approov token:
+`ApproovDefaultMessageSigning.combined()` gives a signer that adds two signatures to each request that carries the Approov token header:
 
 * `install`, an `ecdsa-p256-sha256` signature with a key unique to the app installation
 * `account`, an `hmac-sha256` signature with the account key that the SDK receives when the app passes attestation
@@ -185,7 +185,7 @@ Before any `initialize`, requests go out without Approov protection, and the pac
 
 Call `initialize` once, when your app starts. Then make your configuration calls. A setting applies to requests sent after you make it.
 
-Each `initialize` that succeeds puts back the `DEFAULT` service mutator, which removes a signer. The other settings stay.
+Each `initialize` that succeeds resets the configuration to its defaults: the token and trace headers, the token prefix, `setUseApproovStatusIfNoToken`, the binding header, the substitutions, the exclusions, the `DEFAULT` service mutator (which removes a signer), message signing and the last ARC. Only the logging level stays. If you call `initialize` again, make all your configuration calls again after it.
 
 ## Token binding
 
@@ -214,7 +214,7 @@ The rules:
 * The package substitutes only over `https`, and only when the token fetch status is `SUCCESS` or `UNPROTECTED_URL`.
 * If the secure string fetch fails, the status name replaces the key, after any prefix, for example `X-Api-Key: REJECTED`. The request goes ahead.
 * `UNKNOWN_KEY` means that no secure string has that key, or that the value cannot be decrypted. The status name replaces the key, as for any other failure.
-* The package substitutes query parameters only for your API domains, and never on a redirect. It changes only the value of the parameter. The rest of the query stays as you wrote it.
+* The package substitutes query parameters only for your API domains. It never substitutes into a query that a redirect `Location` sets. A redirect whose `Location` is empty or only a fragment keeps the query you wrote, and the package substitutes its placeholders again. The package changes only the value of the parameter. The rest of the query stays as you wrote it.
 * Header names match without regard to case. A header cannot be both a binding header and a substitution header. The second call throws `ArgumentError`.
 
 You can also fetch a secure string, or a custom JWT, directly:
@@ -244,7 +244,7 @@ The adapter pins each `https` connection to your API domains, with the pins from
 * A request with pinning and a request without pinning use separate connections, also to the same host. A request with pinning never uses a connection that was made without pinning. If the adapter has no pins ready for a new connection, the connection fails and the next request prepares the pins again.
 * The adapter reads the trust anchors from a separate native certificate probe connection.
 * A pin mismatch fails only that connection. Later requests on the same `Dio` to that host and to other hosts work.
-* After a pin update, the adapter uses the new pins for new connections. A connection that is open stays in use until it closes.
+* After a pin update, new requests use new connections with the new pins. A request that is already in progress on a connection with the old pins completes on that connection. No new request uses that connection.
 * The adapter does not probe or block `http://` requests.
 
 ## Redirects and the HTTP/1 fallback
@@ -287,7 +287,7 @@ ApproovService.setServiceMutator(MyMutator());
 | `handlePinningShouldProcessRequest` | if pinning applies to the connection |
 | `handlePrecheckResult`, `handleFetchTokenResult`, `handleFetchSecureStringResult`, `handleFetchCustomJWTResult` | how the direct methods change a result into an exception |
 
-To fail a request, a hook throws an `ApproovException`. Your app receives that exception unchanged. If a hook throws any other exception, the request fails with an `ApproovException` whose message names the hook.
+To fail a request, a hook throws an exception. The request fails with an `ApproovException` whose message names the hook, and whose `error` field holds the exception that your hook threw. This also applies to an `ApproovException` that your hook throws, so do not rely on its subtype or identity. Two kinds of exception reach your app unchanged: the exceptions of the standard `CLOSE_FAILURE` decisions, and an `ApproovException` thrown by a direct method hook (`handlePrecheckResult`, `handleFetchTokenResult`, `handleFetchSecureStringResult`, `handleFetchCustomJWTResult`).
 
 ## Diagnostics
 

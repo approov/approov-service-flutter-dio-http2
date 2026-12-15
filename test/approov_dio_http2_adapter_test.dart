@@ -168,6 +168,41 @@ void main() {
     }
   });
 
+  test('a redirect hop keeps the query the app wrote only when it inherits it',
+      () async {
+    final http2 = _RecordingAdapter([
+      ResponseBody.fromString('', 302, headers: {
+        'location': [''],
+      }),
+      ResponseBody.fromString('', 302, headers: {
+        'location': ['#top'],
+      }),
+      ResponseBody.fromString('', 302, headers: {
+        'location': ['/v1/items?key=from-server'],
+      }),
+      ResponseBody.fromString('', 302, headers: {
+        'location': [''],
+      }),
+      ResponseBody.fromString('done', 200),
+    ]);
+    final core = _FakeCore();
+    final adapter = ApproovDioHttp2Adapter(
+      core: core,
+      http2Adapter: http2,
+    );
+
+    await adapter.fetch(
+      _options('GET', 'https://api.example.com/v1/items?key=secret-name'),
+      null,
+      null,
+    );
+
+    // an empty or fragment-only location inherits the query the app wrote, so its placeholders are substituted
+    // again; a query the server sent, and any hop that inherits it, is the server's (spec 7.3)
+    expect(core.requests.map((request) => request.queryIsAppOwn),
+        [true, true, true, false, false]);
+  });
+
   test('redirect hops carry the first hop mutator and no Approov headers',
       () async {
     final mutator = ApproovServiceMutator();
@@ -862,6 +897,55 @@ void main() {
     final active = cache.lookup(Uri.parse('https://api.example.com/'));
     expect(active?.configEpoch, 2);
     expect(active?.securityContext, same(core.pinnedContexts.last));
+  });
+
+  test('a request with pins older than the pinned pool prepares its pins again',
+      () async {
+    // the first pin preparation for host A is slow, so that a request to host B moves the pinned pool to newer pins
+    // before A dispatches
+    final slowPrepare = Completer<void>();
+    var blocked = false;
+    final core = _FakeCore(
+      afterPrepare: (uri) async {
+        if ((uri.host == 'a.example.com') && !blocked) {
+          blocked = true;
+          await slowPrepare.future;
+        }
+      },
+    );
+    final managers = <_FakeConnectionManager>[];
+    final adapter = ApproovDioHttp2Adapter(
+      core: core,
+      connectionManagerFactory: (onClientCreate) {
+        final manager =
+            _FakeConnectionManager(onClientCreate, core.pinnedContexts);
+        managers.add(manager);
+        return manager;
+      },
+    );
+
+    final slowA =
+        adapter.fetch(_options('GET', 'https://a.example.com/one'), null, null);
+    while (!blocked) {
+      await Future<void>.delayed(Duration.zero);
+    }
+    core.currentConfigEpoch = 2;
+    await expectLater(
+      adapter.fetch(_options('GET', 'https://b.example.com/one'), null, null),
+      throwsA(isA<DioException>()),
+    );
+    slowPrepare.complete();
+    await expectLater(slowA, throwsA(isA<DioException>()));
+
+    // the connection to A takes the pins of the newer epoch, never the ones A read before the change
+    final usedA = managers
+        .expand((manager) => manager.used)
+        .where((use) => use.$1.uri.host == 'a.example.com')
+        .toList();
+    expect(usedA, hasLength(1));
+    expect(core.pinningUris.where((uri) => uri.host == 'a.example.com'),
+        hasLength(2));
+    expect(usedA.single.$2.context, same(core.pinnedContexts.last));
   });
 
   test('a new connection fails closed when its host was invalidated',

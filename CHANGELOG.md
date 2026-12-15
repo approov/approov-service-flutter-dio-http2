@@ -36,10 +36,10 @@ Entries marked **Breaking** need a source change. See [Upgrading from 3.5.x](REA
 - Each `initialize` that is not ignored resets the configuration to its defaults: headers, prefix, binding, substitutions, exclusions, the mutator, message signing and the last ARC. The logging level is kept. Configure after `initialize`.
 - An invalid exclusion pattern is logged as an error.
 - The default signing factories cover the trace ID header when the request carries it.
-- A pinned HTTP/2 connection is not reused after the pins change. New requests open a connection with the new pins.
+- A pinned HTTP/2 connection is not reused after the pins change. New requests open a connection with the new pins. A request that read its pins before the change reads them again before it is sent.
 - A listed host with no pins and no managed trust roots logs one warning, as its connections use the OS trust.
 - Secure strings are substituted only over `https`, with token fetch status `SUCCESS` or `UNPROTECTED_URL`.
-- Query parameters are substituted only for your API domains and never on a redirect. Only the value of the parameter changes.
+- Query parameters are substituted only for your API domains and never into a query that a redirect `Location` sets. A redirect whose `Location` is empty or only a fragment keeps the query your app wrote, and its placeholders are substituted again. Only the value of the parameter changes.
 - Substitution header names match without regard to case. Using one header for both token binding and substitution throws `ArgumentError`.
 - `handleInterceptorProcessedRequest` is not called for a request sent untouched. The `ApproovRequestSnapshot` given to hooks has the real request headers.
 - A request sent before `initialize` goes out without Approov protection, with one warning log. 3.5.0 threw an exception.
