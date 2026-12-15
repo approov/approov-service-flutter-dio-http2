@@ -545,7 +545,7 @@ void main() {
           await ApproovService.prepareTransportRequest(transportRequest(url));
       expect(platform.events.first, 'fetch:$url');
       expect(prepared.uri.toString(),
-          'https://api.example.com/p?a=s+e%26c&api_key=S%201&api_key=UNKNOWN_KEY&api_key=REJECTED&z=1#f');
+          'https://api.example.com/p?a=s+e%26c&api_key=S%201&api_key=k2&api_key=REJECTED&z=1#f');
       final mutations = prepared.mutations as ApproovRequestMutations;
       expect(mutations.substitutionQueryParamKeys, ['api_key']);
       expect(mutations.originalURL, url);
@@ -621,7 +621,7 @@ void main() {
       expect(header(prepared, 'Approov-Token'), isNull);
       expect(header(prepared, 'Api-Key'), 'Bearer S1');
       expect(header(prepared, 'X-Failed'), 'NO_NETWORK');
-      expect(header(prepared, 'X-Unknown'), 'UNKNOWN_KEY');
+      expect(header(prepared, 'X-Unknown'), 'k3');
     });
 
     test('a failed token fetch that proceeds gets no secure strings',

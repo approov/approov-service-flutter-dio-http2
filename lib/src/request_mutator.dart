@@ -569,7 +569,8 @@ class ApproovServiceMutator {
 
   /// Handles secure string substitution result for a header. This is only called for a request to a
   /// token-protected or secrets-only API over https. If the request proceeds without a secure string then the
-  /// fetch status name replaces the placeholder after any required prefix, `UNKNOWN_KEY` included.
+  /// fetch status name replaces the placeholder after any required prefix, except for `UNKNOWN_KEY` where the
+  /// value is left as the app wrote it.
   ///
   /// Default behavior returns true only for `SUCCESS` and never throws.
   ///
@@ -584,8 +585,8 @@ class ApproovServiceMutator {
 
   /// Handles secure string substitution result for a query parameter. This is only called for a request to a
   /// token-protected or secrets-only API over https, and never for the query of a redirect target. If the request
-  /// proceeds without a secure string then the fetch status name replaces the placeholder, `UNKNOWN_KEY`
-  /// included.
+  /// proceeds without a secure string then the fetch status name replaces the placeholder, except for
+  /// `UNKNOWN_KEY` where the value is left as the app wrote it.
   ///
   /// Default behavior returns true only for `SUCCESS` and never throws.
   ///

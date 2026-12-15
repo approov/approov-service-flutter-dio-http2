@@ -25,7 +25,7 @@ Entries marked **Breaking** need a source change. See [Upgrading from 3.5.x](REA
 - The minimum versions are Android API level 23 and iOS 12.0.
 - **Breaking:** `fetchToken` throws on `NO_APPROOV_SERVICE`. It returns a token only on `SUCCESS`.
 - **Breaking:** An API added with `-noApproovToken` (`UNPROTECTED_URL`) has no token header. Its secure strings are still substituted.
-- **Breaking:** A failed secure string fetch no longer fails the request. The status name replaces the key, such as `X-Api-Key: REJECTED`. This includes `UNKNOWN_KEY`.
+- **Breaking:** A failed secure string fetch no longer fails the request. The status name replaces the key, such as `X-Api-Key: REJECTED`. `UNKNOWN_KEY` leaves the value as your app wrote it.
 - **Breaking:** An exception thrown by your own code in a request mutator hook, also an `ApproovException`, becomes an `ApproovException` that names the hook. Its `error` field holds the original exception. The `CLOSE_FAILURE` decisions keep their 3.5.x exceptions. A direct method hook, such as `handleFetchTokenResult`, still passes your `ApproovException` through unchanged.
 - A failed token fetch only affects requests to your Approov API domains. Requests to other hosts are sent unchanged.
 - `NO_APPROOV_SERVICE` sends an empty token header. The trace ID header is sent whenever the SDK gives a trace ID, also an empty one.

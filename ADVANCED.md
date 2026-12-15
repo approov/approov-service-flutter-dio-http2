@@ -213,7 +213,7 @@ The rules:
 
 * The package substitutes only over `https`, and only when the token fetch status is `SUCCESS` or `UNPROTECTED_URL`.
 * If the secure string fetch fails, the status name replaces the key, after any prefix, for example `X-Api-Key: REJECTED`. The request goes ahead.
-* `UNKNOWN_KEY` means that no secure string has that key, or that the value cannot be decrypted. The status name replaces the key, as for any other failure.
+* `UNKNOWN_KEY` means that no secure string has that key. The package then leaves the value as your app wrote it.
 * The package substitutes query parameters only for your API domains. It never substitutes into a query that a redirect `Location` sets. A redirect whose `Location` is empty or only a fragment keeps the query you wrote, and the package substitutes its placeholders again. The package changes only the value of the parameter. The rest of the query stays as you wrote it.
 * Header names match without regard to case. A header cannot be both a binding header and a substitution header. The second call throws `ArgumentError`.
 

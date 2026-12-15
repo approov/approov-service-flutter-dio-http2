@@ -1820,14 +1820,14 @@ class ApproovService {
   }
 
   /// Gets the value written in place of a placeholder whose secure string fetch failed while the request continues,
-  /// which is the status name. SUCCESS has none, as it substitutes the secure string. UNKNOWN_KEY is written like
-  /// any other status, so the backend sees that the value is not a secure string key.
+  /// which is the status name. SUCCESS has none, as it substitutes the secure string, and UNKNOWN_KEY has none
+  /// either, as the value is not a secure string key and is left as the app wrote it.
   ///
   /// @param fetchResult is the secure string fetch result
-  /// @return the status to write in place of the placeholder, or null for SUCCESS
+  /// @return the status to write in place of the placeholder, or null for SUCCESS and UNKNOWN_KEY
   static String? _failureStatusValue(ApproovTokenFetchResult fetchResult) {
     final status = fetchResult.tokenFetchStatus;
-    if (status == ApproovTokenFetchStatus.SUCCESS) return null;
+    if ((status == ApproovTokenFetchStatus.SUCCESS) || (status == ApproovTokenFetchStatus.UNKNOWN_KEY)) return null;
     return status.name;
   }
 
@@ -1914,7 +1914,8 @@ class ApproovService {
 
   /// Substitutes secure strings into the values of the query parameters registered for substitution. Every
   /// occurrence of a parameter is looked up as its own key and only its value changes, so the rest of the query is
-  /// kept exactly as it is. A failed fetch writes the status name in place of the value, UNKNOWN_KEY included.
+  /// kept exactly as it is. A failed fetch writes the status name in place of the value, except for UNKNOWN_KEY
+  /// which leaves the value.
   ///
   /// @param uri is the request URI
   /// @param mutator is the mutator making the substitution decisions
