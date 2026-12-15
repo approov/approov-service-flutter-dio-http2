@@ -30,7 +30,7 @@ Entries marked **Breaking** need a source change. See [Upgrading from 3.5.x](REA
 - A failed token fetch only affects requests to your Approov API domains. Requests to other hosts are sent unchanged.
 - `NO_APPROOV_SERVICE` sends an empty token header. The trace ID header is sent whenever the SDK gives a trace ID, also an empty one.
 - `setUseApproovStatusIfNoToken(true)` puts the status in the token header for each failure that goes ahead.
-- A request that is not `https`, such as one with status `BAD_URL`, gets no secure string. When it goes ahead to one of your API domains, it has the token header (empty, or the status) and any trace header.
+- A request that is not `https`, such as one with status `BAD_URL`, goes out unchanged when it goes ahead. It has no token header, trace header, secure string or signature.
 - A request that is not `https` or has status `BAD_URL` logs one warning for each substitution header and query parameter that has a placeholder. The warning gives the name and the reason, but not the value. A request with no placeholder logs no warning.
 - The default logging level is now `INFO` (was `WARNING`).
 - Each `initialize` that is not ignored resets the configuration to its defaults: headers, prefix, binding, substitutions, exclusions, the mutator, message signing and the last ARC. The logging level is kept. Configure after `initialize`.

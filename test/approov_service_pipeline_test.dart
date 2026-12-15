@@ -326,7 +326,7 @@ void main() {
       expect(header(prepared, 'Approov-Token'), '');
     });
 
-    test('a BAD_URL request that proceeds keeps its placeholders and reports the status',
+    test('a BAD_URL request that proceeds is sent as the app wrote it',
         () async {
       ApproovService.setServiceMutator(ApproovServiceMutator.ALWAYS_PROCEED);
       ApproovService.addSubstitutionQueryParam('api_key');
@@ -346,15 +346,7 @@ void main() {
         final prepared = await ApproovService.prepareTransportRequest(
             transportRequest(url, headers: appHeaders));
         expect(prepared.uri.toString(), url, reason: 'status $useStatus');
-        // spec 1.3, 6.4: a listed host gets the token header (empty, or the status) and the trace header
-        expect(
-            prepared.headers,
-            {
-              ...appHeaders,
-              'Approov-Token': [useStatus ? 'BAD_URL' : ''],
-              'Approov-TraceID': ['t'],
-            },
-            reason: 'status $useStatus');
+        expect(prepared.headers, appHeaders, reason: 'status $useStatus');
       }
       expect(platform.events, isNot(contains('secure:k1')));
     });
@@ -412,7 +404,7 @@ void main() {
       final httpPrepared = await ApproovService.prepareTransportRequest(
           transportRequest(httpUrl, headers: appHeaders));
       expect(httpPrepared.uri.toString(), httpUrl);
-      expect(httpPrepared.headers, {...appHeaders, 'Approov-Token': ['']});
+      expect(httpPrepared.headers, appHeaders);
       expect(lines(Level.warning), [
         'ApproovService: Secure string not substituted in header api-key: request is not https, placeholder left',
         'ApproovService: Secure string not substituted in query parameter api_key: request is not https, placeholder left',
@@ -424,7 +416,7 @@ void main() {
       final httpsPrepared = await ApproovService.prepareTransportRequest(
           transportRequest(httpsUrl, headers: appHeaders));
       expect(httpsPrepared.uri.toString(), httpsUrl);
-      expect(httpsPrepared.headers, {...appHeaders, 'Approov-Token': ['']});
+      expect(httpsPrepared.headers, appHeaders);
       expect(lines(Level.warning), [
         'ApproovService: Secure string not substituted in header api-key: token fetch status BAD_URL, placeholder left',
         'ApproovService: Secure string not substituted in query parameter api_key: token fetch status BAD_URL, placeholder left',

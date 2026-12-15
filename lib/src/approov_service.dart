@@ -1985,8 +1985,8 @@ class ApproovService {
   /// Adds Approov protection to a request, as its token fetch status allows: on a token-protected API (SUCCESS) the
   /// token and trace headers, the secure strings and any message signature; on a secrets-only API (UNPROTECTED_URL)
   /// the secure strings only; and on a failure status that the service mutator lets proceed, the token header with
-  /// an empty token or the status and any trace header. A failure for a host that is not an Approov API domain sends
-  /// the request untouched. A request that is not https or has the BAD_URL status never gets a secure string.
+  /// an empty token or the status and any trace header. A failure for a host that is not an Approov API domain, and a
+  /// request that is not https or has the BAD_URL status, sends the request untouched.
   ///
   /// @param request is the HttpClientRequest to which Approov is being added
   /// @param pendingBodyBytes holds any buffered body bytes available before the request is sent, or null for streaming
@@ -2031,8 +2031,8 @@ class ApproovService {
     final secretsOnly = (status == ApproovTokenFetchStatus.UNPROTECTED_URL);
     final failure = !tokenProtected && !secretsOnly && (status != ApproovTokenFetchStatus.UNKNOWN_URL);
 
-    // a request that is not https, or whose token fetch returned BAD_URL, never receives a secure string and each
-    // placeholder it carries is logged as a warning
+    // a request that is not https, or whose token fetch returned BAD_URL, is sent untouched and each placeholder it
+    // carries is logged as a warning
     final String? notProtectedChannel = (requestUri.scheme != "https")
         ? "request is not https"
         : ((status == ApproovTokenFetchStatus.BAD_URL) ? "token fetch status ${status.name}" : null);
@@ -2057,7 +2057,10 @@ class ApproovService {
       return;
     }
     if (notProtectedChannel != null) {
-      Log.d("$TAG: Approov token fetch for $host: ${_describeStatus(fetchResult)}, $notProtectedChannel");
+      // a request that is not https goes out as the app wrote it, with no Approov header, secure string or signature
+      Log.d("$TAG: Approov token fetch for $host: ${_describeStatus(fetchResult)}, $notProtectedChannel, "
+          "proceeding untouched");
+      return;
     }
     if (failure && !proceedWithHeaders) {
       Log.d("$TAG: Approov token fetch for $host: ${status.name}, proceeding with no Approov header");
@@ -2065,9 +2068,8 @@ class ApproovService {
     }
 
     // add the token and trace headers on any request the mutator lets proceed with them, where after a failed fetch
-    // the token header holds an empty token or the status, and none on a secrets-only request; a request that is
-    // not https is not a protected channel and is not secrets-only either
-    if (proceedWithHeaders && (!secretsOnly || (notProtectedChannel != null))) {
+    // the token header holds an empty token or the status, and none on a secrets-only request
+    if (proceedWithHeaders && !secretsOnly) {
       final tokenHeader = _approovTokenHeader;
       final tokenPrefix = _approovTokenPrefix;
       final token = (fetchResult.token.isEmpty && fetchResult.useApproovStatusIfNoToken)
@@ -2086,8 +2088,7 @@ class ApproovService {
     }
 
     // a secure string is only substituted on a token-protected or secrets-only API
-    final String? noSecureStrings = notProtectedChannel ??
-        ((tokenProtected || secretsOnly) ? null : "token fetch status ${status.name}");
+    final String? noSecureStrings = (tokenProtected || secretsOnly) ? null : "token fetch status ${status.name}";
 
     // we now deal with any header substitutions, which may require further fetches but these should be using cached
     // results; a failed fetch puts its status in place of the placeholder
