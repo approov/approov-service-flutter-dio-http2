@@ -94,6 +94,10 @@ public class ApproovDioHttp2Plugin implements FlutterPlugin, MethodCallHandler {
     @Override
     public void run() {
       try {
+        // only an https URL presents certificates, so do not connect for any other scheme
+        if (!"https".equalsIgnoreCase(url.getProtocol()))
+          throw new IllegalArgumentException("Host certificates are only available for an https URL");
+
         // create the connection
         HttpsURLConnection connection = (HttpsURLConnection) url.openConnection();
         connection.setConnectTimeout(FETCH_CERTIFICATES_TIMEOUT_MS);
@@ -329,6 +333,19 @@ public class ApproovDioHttp2Plugin implements FlutterPlugin, MethodCallHandler {
         result.success(null);
       } catch(Exception e) {
         result.error("Approov.setDataHashInToken", e.getLocalizedMessage(), null);
+      }
+    } else if (call.method.equals("setInstallAttrsInToken")) {
+      try {
+        Approov.setInstallAttrsInToken((String) call.argument("attrs"));
+        result.success(null);
+      } catch(Exception | LinkageError e) {
+        result.error("Approov.setInstallAttrsInToken", e.getLocalizedMessage(), null);
+      }
+    } else if (call.method.equals("getServerAdjustedCurrentTimeMS")) {
+      try {
+        result.success(Approov.getServerAdjustedCurrentTimeMS());
+      } catch(Exception | LinkageError e) {
+        result.error("Approov.getServerAdjustedCurrentTimeMS", e.getLocalizedMessage(), null);
       }
     } else if (call.method.equals("setDevKey")) {
       try {

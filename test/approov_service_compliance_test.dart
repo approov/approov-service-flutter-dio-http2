@@ -1,4 +1,3 @@
-import 'dart:async';
 import 'package:approov_service_flutter_dio_http2/approov_service_flutter_dio_http2.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';

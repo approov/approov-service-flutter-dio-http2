@@ -53,16 +53,15 @@ void main() {
         TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
     messenger.setMockMethodCallHandler(fgChannel, null);
     messenger.setMockMethodCallHandler(bgChannel, null);
-    ApproovService.setApproovTraceIDHeader(null);
-    ApproovService.setApproovHeader('Approov-Token', '');
-    ApproovService.setServiceMutator(null);
+    ApproovService.resetForTesting();
   });
 
   test('default Dio core uses local Approov service request preparation',
       () async {
-    await ApproovService.initialize('transport-core-test', 'reinit-transport');
-    ApproovService.setApproovHeader('Approov-Token', 'Bearer ');
-    ApproovService.setApproovTraceIDHeader('Approov-TraceID');
+    ApproovService.resetForTesting();
+    await ApproovService.initialize('transport-core-test');
+    ApproovService.setTokenHeader('Approov-Token', 'Bearer ');
+    ApproovService.setTraceIDHeader('Approov-TraceID');
 
     const core = ApproovDioTransportCore();
     final prepared = await core.prepareTransportRequest(
